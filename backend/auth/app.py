@@ -1,262 +1,121 @@
-import os
-import hashlib
-from datetime import datetime
-from flask import Flask, jsonify, request, send_file
-from werkzeug.utils import secure_filename
+from flask import Flask, request, jsonify
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
+from werkzeug.security import generate_password_hash, check_password_hash
 from pymongo import MongoClient
-from pymongo.errors import ServerSelectionTimeoutError
-from PIL import Image
-import logging
-
+import datetime, os, re
 
 app = Flask(__name__)
-app.config["UPLOAD_ROOT"] = os.path.join(os.path.dirname(__file__), "public/media")
-
-# === MongoDB connection ===
-client = MongoClient("mongodb://admin:admin123@mongo:27017/?authSource=admin")
+app.config["JWT_SECRET_KEY"] = "super-secret-key"  # ⚠️ замінити перед продом
+client = MongoClient(os.environ.get("MONGO_URI"))
 db = client["photo_analyzer"]
-app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
-
-# === Конфіг ===
-ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
-ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
-PREVIEW_SIZE = (200, 200)
-
-# === Retry MongoDB ===
-for i in range(10):
-    try:
-        client.admin.command("ping")
-        print("✅ MongoDB is ready")
-        break
-    except ServerSelectionTimeoutError:
-        print("⏳ MongoDB not ready, retrying...")
-        import time
-        time.sleep(2)
-
-# === Хелпер для хешу ===
-def calculate_file_hash(filepath):
-    hash_md5 = hashlib.md5()
-    with open(filepath, "rb") as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
-    return hash_md5.hexdigest()
-
-# === Валідація ===
-def allowed_file(filename):
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
-
-def allowed_mime(file):
-    return file.mimetype in ALLOWED_MIME_TYPES
-
-def ensure_dirs(username, folder="default"):
-    base_root = app.config["UPLOAD_ROOT"]
-    pictures_dir = os.path.join(base_root, username, "pictures", folder)
-    previews_dir = os.path.join(base_root, username, "previews", folder)
-    os.makedirs(pictures_dir, exist_ok=True)
-    os.makedirs(previews_dir, exist_ok=True)
-    return pictures_dir, previews_dir
+jwt = JWTManager(app)
 
 
-# === Роути ===
-@app.route("/check", methods=["GET"])
-def check():
-    return jsonify({"status": "ok", "databases": client.list_database_names()}), 200
+@app.route("/register", methods=["POST"])
+def register():
+    data = request.get_json()
+    email = data.get("email")
+    password = data.get("password")
 
-@app.route("/upload", methods=["POST"])
-def upload_photo():
-    if "photo" not in request.files:
-        return jsonify({"error": "No file part"}), 400
+    if not email or not password:
+        return jsonify({"error": "Email and password required"}), 400
 
-    file = request.files["photo"]
+    # 🔹 Перевірка формату email
+    if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
+        return jsonify({"error": "Invalid email format"}), 400
 
-    if file.filename == "":
-        return jsonify({"error": "No selected file"}), 400
+    # 🔹 Перевірка складності пароля
+    if len(password) < 8 or not re.search(r"[A-Z]", password) or not re.search(r"\d", password):
+        return jsonify({
+            "error": "Password must be at least 8 characters and include a number and uppercase letter"
+        }), 400
 
-    if not allowed_file(file.filename):
-        return jsonify({"error": "Invalid file extension"}), 400
+    if db.users.find_one({"email": email}):
+        return jsonify({"error": "User already exists"}), 400
 
-    if not allowed_mime(file):
-        return jsonify({"error": f"Invalid MIME type: {file.mimetype}"}), 400
+    password_hash = generate_password_hash(password)
 
-    # Конвертація через Pillow для перевірки реального зображення
-    try:
-        img = Image.open(file.stream)
-        img.verify()
-        file.stream.seek(0)
-        img = Image.open(file.stream).convert("RGB")
-    except Exception:
-        return jsonify({"error": "Invalid image file"}), 400
+    db.users.insert_one({
+        "email": email,
+        "password_hash": password_hash,
+        "created_at": datetime.datetime.utcnow()
+    })
 
-    username = request.form.get("username", "default_user")
-    folder = request.form.get("folder", "default")
-    pictures_dir, previews_dir = ensure_dirs(username, folder)
+    # логування дії
+    db.logs.insert_one({
+        "action": "register",
+        "email": email,
+        "timestamp": datetime.datetime.utcnow(),
+        "status": "success"
+    })
 
-    filename_raw = secure_filename(file.filename)
-    name_wo_ext = os.path.splitext(filename_raw)[0]
-    saved_filename = f"{name_wo_ext}.jpg"
-    saved_path = os.path.join(pictures_dir, saved_filename)
+    return jsonify({"status": "registered"}), 201
 
-    # Збереження основного файлу
-    img.save(saved_path, "JPEG", quality=90)
 
-    # Прев’юшка
-    preview = img.copy()
-    preview.thumbnail(PREVIEW_SIZE)
-    preview_filename = f"{name_wo_ext}_preview.jpg"
-    preview_path = os.path.join(previews_dir, preview_filename)
-    preview.save(preview_path, "JPEG", quality=85)
+@app.route("/login", methods=["POST"])
+def login():
+    data = request.get_json()
+    email = data.get("email")
+    password = data.get("password")
 
-    # Хеш та дублікати
-    file_hash = calculate_file_hash(saved_path)
-    existing = db.photos.find_one({"hash": file_hash})
-    if existing:
-        os.remove(saved_path)
-        os.remove(preview_path)
-        return jsonify({"status": "duplicate", "existing_file": existing["saved_filename"]}), 200
+    user = db.users.find_one({"email": email})
+    if not user or not check_password_hash(user["password_hash"], password):
+        db.logs.insert_one({
+            "action": "login",
+            "email": email,
+            "timestamp": datetime.datetime.utcnow(),
+            "status": "fail"
+        })
+        return jsonify({"error": "Invalid credentials"}), 401
 
-    # Збереження в БД
-    doc = {
-        "username": username,
-        "folder": folder,
-        "orig_filename": filename_raw,
-        "saved_filename": saved_filename,
-        "preview_filename": preview_filename,
-        "hash": file_hash,
-        "uploaded_at": datetime.utcnow(),
-    }
-    db.photos.insert_one(doc)
+    token = create_access_token(identity=email, expires_delta=datetime.timedelta(hours=6))
 
-    return jsonify({"status": "uploaded", "filename": saved_filename}), 201
+    db.logs.insert_one({
+        "action": "login",
+        "email": email,
+        "timestamp": datetime.datetime.utcnow(),
+        "status": "success"
+    })
 
-@app.route("/upload_batch", methods=["POST"])
-def upload_batch():
-    username = request.form.get("username", "default_user")
-    folder = request.form.get("folder", "default")
-    files = request.files.getlist("files")
+    return jsonify({"token": token}), 200
 
-    if not files:
-        return jsonify({"error": "No files provided"}), 400
-    if len(files) > 20:
-        return jsonify({"error": "Too many files. Max 20"}), 400
 
-    pictures_dir, previews_dir = ensure_dirs(username, folder)
-    results = []
+@app.route("/check_token", methods=["GET"])
+@jwt_required()
+def check_token():
+    current_user = get_jwt_identity()
+    return jsonify({"logged_in_as": current_user}), 200
 
-    for file in files:
-        filename_raw = secure_filename(file.filename)
-        if filename_raw == "" or not allowed_file(filename_raw) or not allowed_mime(file):
-            results.append({"file": filename_raw, "status": "skipped", "reason": "invalid_file_or_mime"})
-            continue
 
-        try:
-            img = Image.open(file.stream)
-            img.verify()
-            file.stream.seek(0)
-            img = Image.open(file.stream).convert("RGB")
-        except Exception:
-            results.append({"file": filename_raw, "status": "skipped", "reason": "invalid_image"})
-            continue
+@app.route("/logout", methods=["POST"])
+@jwt_required()
+def logout():
+    """Умовний вихід користувача (JWT просто забувається на фронтенді)"""
+    current_user = get_jwt_identity()
 
-        name_wo_ext = os.path.splitext(filename_raw)[0]
-        saved_filename = f"{name_wo_ext}.jpg"
-        saved_path = os.path.join(pictures_dir, saved_filename)
+    db.logs.insert_one({
+        "action": "logout",
+        "email": current_user,
+        "timestamp": datetime.datetime.utcnow(),
+        "status": "success"
+    })
 
-        img.save(saved_path, "JPEG", quality=90)
+    return jsonify({"status": "logged_out", "user": current_user}), 200
 
-        preview_filename = f"{name_wo_ext}_preview.jpg"
-        preview_path = os.path.join(previews_dir, preview_filename)
-        preview = img.copy()
-        preview.thumbnail(PREVIEW_SIZE)
-        preview.save(preview_path, "JPEG", quality=85)
 
-        file_hash = calculate_file_hash(saved_path)
-        existing = db.photos.find_one({"hash": file_hash})
-        if existing:
-            os.remove(saved_path)
-            os.remove(preview_path)
-            results.append({"file": filename_raw, "status": "duplicate"})
-            continue
+# 🔐 Обробка JWT-помилок (щоб не було некрасивих HTML відповідей)
+@jwt.unauthorized_loader
+def unauthorized_callback(callback):
+    return jsonify({"error": "Missing or invalid token"}), 401
 
-        doc = {
-            "username": username,
-            "folder": folder,
-            "orig_filename": filename_raw,
-            "saved_filename": saved_filename,
-            "preview_filename": preview_filename,
-            "hash": file_hash,
-            "uploaded_at": datetime.utcnow(),
-        }
-        db.photos.insert_one(doc)
-        results.append({"file": filename_raw, "status": "uploaded"})
+@jwt.invalid_token_loader
+def invalid_token_callback(error):
+    return jsonify({"error": "Invalid or corrupted token"}), 401
 
-    return jsonify({"results": results}), 200
+@jwt.expired_token_loader
+def expired_token_callback(jwt_header, jwt_payload):
+    return jsonify({"error": "Token has expired. Please log in again."}), 401
 
-@app.route("/photos", methods=["GET"])
-def list_photos():
-    page = int(request.args.get("page", 1))
-    limit = int(request.args.get("limit", 10))
-    folder = request.args.get("folder")
-
-    query = {}
-    if folder:
-        query["folder"] = folder
-
-    total = db.photos.count_documents(query)
-    photos = list(
-        db.photos.find(query, {"_id": 0})
-        .skip((page - 1) * limit)
-        .limit(limit)
-    )
-
-    return jsonify({
-        "page": page,
-        "limit": limit,
-        "total": total,
-        "pages": (total + limit - 1) // limit,  # округлення вгору
-        "data": photos
-    }), 200
-@app.route("/folders", methods=["GET"])
-def list_folders():
-    pipeline = [
-        {"$group": {"_id": "$folder", "count": {"$sum": 1}}},
-        {"$sort": {"_id": 1}}
-    ]
-    result = list(db.photos.aggregate(pipeline))
-
-    folders = [{"folder": r["_id"], "count": r["count"]} for r in result]
-
-    return jsonify({
-        "total_folders": len(folders),
-        "folders": folders
-    }), 200
-
-@app.route("/download/<username>/<folder>/<orig_filename>", methods=["GET"])
-def download_file(username, folder, orig_filename):
-    photo = db.photos.find_one({"username": username, "folder": folder, "orig_filename": orig_filename})
-    if not photo:
-        return jsonify({"error": "File not found in DB"}), 404
-
-    base_root = app.config["UPLOAD_ROOT"]
-    file_path = os.path.join(base_root, username, "pictures", folder, photo["saved_filename"])
-
-    if not os.path.exists(file_path):
-        return jsonify({"error": "File not found on disk"}), 404
-
-    return send_file(file_path, as_attachment=True)
-
-@app.route("/download_preview/<username>/<folder>/<orig_filename>", methods=["GET"])
-def download_preview(username, folder, orig_filename):
-    photo = db.photos.find_one({"username": username, "folder": folder, "orig_filename": orig_filename})
-    if not photo:
-        return jsonify({"error": "Preview not found in DB"}), 404
-
-    base_root = app.config["UPLOAD_ROOT"]
-    preview_path = os.path.join(base_root, username, "previews", folder, photo["preview_filename"])
-
-    if not os.path.exists(preview_path):
-        return jsonify({"error": "Preview not found on disk"}), 404
-
-    return send_file(preview_path, as_attachment=True)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)

@@ -17,10 +17,10 @@ services:
       timeout: 5s
       retries: 5
 
-  auth:
+  uploader:
     build:
-      context: ./backend/auth
-    container_name: auth
+      context: ./backend/uploader
+    container_name: uploader
     ports:
       - "5000:5000"
     depends_on:
@@ -28,10 +28,16 @@ services:
         condition: service_healthy
     volumes:
       # Монтуємо public, щоб зображення зберігалися і на хості
-      - ./backend/auth:/app
+      - ./backend/uploader:/app
 
       # (опціонально) якщо хочеш зберігати requirements.txt, app.py, file_routes.py прямо в контейнері
-      # - ./backend/auth:/app
+      # - ./backend/uploader:/app
     environment:
       # на всяк випадок явно передаємо шлях
       UPLOAD_ROOT: /app/public/media
+  auth:
+    build: ./backend/auth
+    ports:
+      - "5003:5000"
+    environment:
+      MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
