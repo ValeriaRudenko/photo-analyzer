@@ -1,0 +1,37 @@
+version: "3.9"
+
+services:
+  mongo:
+    image: mongo:6
+    container_name: mongo
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: admin123
+    volumes:
+      - ./db/mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "-u", "admin", "-p", "admin123", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  auth:
+    build:
+      context: ./backend/auth
+    container_name: auth
+    ports:
+      - "5000:5000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      # Монтуємо public, щоб зображення зберігалися і на хості
+      - ./backend/auth:/app
+
+      # (опціонально) якщо хочеш зберігати requirements.txt, app.py, file_routes.py прямо в контейнері
+      # - ./backend/auth:/app
+    environment:
+      # на всяк випадок явно передаємо шлях
+      UPLOAD_ROOT: /app/public/media
