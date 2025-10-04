@@ -13,7 +13,20 @@ from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
 
 app = Flask(__name__)
 app.config["UPLOAD_ROOT"] = os.path.join(os.path.dirname(__file__), "public/media")
+app.config["JWT_SECRET_KEY"] = "super-secret-key"  # має збігатися з auth/app.py
+
 jwt = JWTManager(app)
+@jwt.unauthorized_loader
+def unauthorized_callback(callback):
+    return jsonify({"error": "Missing or invalid token"}), 401
+
+@jwt.invalid_token_loader
+def invalid_token_callback(error):
+    return jsonify({"error": "Invalid or corrupted token"}), 401
+
+@jwt.expired_token_loader
+def expired_token_callback(jwt_header, jwt_payload):
+    return jsonify({"error": "Token has expired. Please log in again."}), 401
 
 # === MongoDB connection ===
 client = MongoClient("mongodb://admin:admin123@mongo:27017/?authSource=admin")
@@ -131,6 +144,15 @@ def upload_photo():
         "uploaded_at": datetime.utcnow(),
     }
     db.photos.insert_one(doc)
+
+    # ✅ Логування дії користувача
+    db.logs.insert_one({
+        "action": "upload",
+        "email": username,
+        "filename": saved_filename,
+        "timestamp": datetime.utcnow(),
+        "status": "success"
+    })
 
     return jsonify({"status": "uploaded", "filename": saved_filename}), 201
 
