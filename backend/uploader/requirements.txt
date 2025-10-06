@@ -3,3 +3,5 @@ pymongo==4.5.0
 dnspython
 Pillow
 flask_jwt_extended
+mongomock
+flask-cors

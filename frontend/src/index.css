@@ -1,0 +1,33 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Poppins:wght@600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-background font-body text-textPrimary;
+  min-height: 100vh;
+  background-image: radial-gradient(circle at top left, rgba(123, 44, 191, 0.3), transparent 55%),
+    radial-gradient(circle at bottom right, rgba(58, 134, 255, 0.2), transparent 55%);
+}
+
+a {
+  @apply text-textPrimary underline decoration-accentEnd/60 underline-offset-4 transition hover:text-white;
+}
+
+button:disabled {
+  @apply opacity-50 cursor-not-allowed;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(123, 44, 191, 0.6), rgba(58, 134, 255, 0.6));
+  border-radius: 999px;
+}

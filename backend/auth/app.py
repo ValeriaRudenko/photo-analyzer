@@ -1,12 +1,23 @@
 from flask import Flask, request, jsonify
 from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 from werkzeug.security import generate_password_hash, check_password_hash
-from pymongo import MongoClient
+from flask_cors import CORS
 import datetime, os, re
 
+USE_IN_MEMORY_DB = os.environ.get("USE_IN_MEMORY_DB") == "1"
+
+if USE_IN_MEMORY_DB:
+    from mongomock import MongoClient  # type: ignore
+else:
+    from pymongo import MongoClient
+
 app = Flask(__name__)
+cors_origins = os.environ.get("CORS_ORIGINS", "*")
+CORS(app, resources={r"/*": {"origins": cors_origins.split(",")}}, supports_credentials=True)
 app.config["JWT_SECRET_KEY"] = "super-secret-key"  # ⚠️ замінити перед продом
-client = MongoClient(os.environ.get("MONGO_URI"))
+
+mongo_uri = os.environ.get("MONGO_URI")
+client = MongoClient(mongo_uri) if mongo_uri else MongoClient()
 db = client["photo_analyzer"]
 jwt = JWTManager(app)
 
@@ -118,4 +129,5 @@ def expired_token_callback(jwt_header, jwt_payload):
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    port = int(os.environ.get("PORT", "5000"))
+    app.run(host="0.0.0.0", port=port)

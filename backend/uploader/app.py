@@ -3,15 +3,24 @@ import hashlib
 from datetime import datetime
 from flask import Flask, jsonify, request, send_file
 from werkzeug.utils import secure_filename
-from pymongo import MongoClient
-from pymongo.errors import ServerSelectionTimeoutError
 from PIL import Image
 import logging
 from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
+from pymongo.errors import ServerSelectionTimeoutError
+from flask_cors import CORS
+
+USE_IN_MEMORY_DB = os.environ.get("USE_IN_MEMORY_DB") == "1"
+
+if USE_IN_MEMORY_DB:
+    from mongomock import MongoClient  # type: ignore
+else:
+    from pymongo import MongoClient
 
 
 
 app = Flask(__name__)
+cors_origins = os.environ.get("CORS_ORIGINS", "*")
+CORS(app, resources={r"/*": {"origins": cors_origins.split(",")}}, supports_credentials=True)
 app.config["UPLOAD_ROOT"] = os.path.join(os.path.dirname(__file__), "public/media")
 app.config["JWT_SECRET_KEY"] = "super-secret-key"  # має збігатися з auth/app.py
 
@@ -29,7 +38,11 @@ def expired_token_callback(jwt_header, jwt_payload):
     return jsonify({"error": "Token has expired. Please log in again."}), 401
 
 # === MongoDB connection ===
-client = MongoClient("mongodb://admin:admin123@mongo:27017/?authSource=admin")
+mongo_uri = os.environ.get("MONGO_URI")
+if USE_IN_MEMORY_DB:
+    client = MongoClient()
+else:
+    client = MongoClient(mongo_uri or "mongodb://admin:admin123@mongo:27017/?authSource=admin")
 db = client["photo_analyzer"]
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
@@ -38,16 +51,17 @@ ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
 PREVIEW_SIZE = (200, 200)
 
-# === Retry MongoDB ===
-for i in range(10):
-    try:
-        client.admin.command("ping")
-        print("✅ MongoDB is ready")
-        break
-    except ServerSelectionTimeoutError:
-        print("⏳ MongoDB not ready, retrying...")
-        import time
-        time.sleep(2)
+if not USE_IN_MEMORY_DB:
+    # === Retry MongoDB ===
+    for i in range(10):
+        try:
+            client.admin.command("ping")
+            print("✅ MongoDB is ready")
+            break
+        except ServerSelectionTimeoutError:
+            print("⏳ MongoDB not ready, retrying...")
+            import time
+            time.sleep(2)
 
 # === Хелпер для хешу ===
 def calculate_file_hash(filepath):
@@ -289,4 +303,5 @@ def download_preview(username, folder, orig_filename):
     return send_file(preview_path, as_attachment=True)
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    port = int(os.environ.get("PORT", "5000"))
+    app.run(host="0.0.0.0", port=port)

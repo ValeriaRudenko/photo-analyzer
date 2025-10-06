@@ -41,6 +41,7 @@ build/Release
 # Dependency directories
 node_modules/
 jspm_packages/
+frontend/test-results/
 
 # Snowpack dependency directory (https://snowpack.dev/)
 web_modules/
@@ -157,6 +158,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!frontend/src/lib/
 lib64/
 parts/
 sdist/
