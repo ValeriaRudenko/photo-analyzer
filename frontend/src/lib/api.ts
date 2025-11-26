@@ -1,6 +1,6 @@
 import type { AxiosRequestConfig } from 'axios';
 import { authClient, uploaderClient, getUploaderBaseUrl } from './httpClient';
-import type { Folder, PaginatedPhotos, Photo, User } from '../types';
+import type { Folder, PaginatedPhotos, Photo, DhashAnalysis, User } from '../types';
 
 type LoginResponse = {
   token: string;
@@ -42,8 +42,36 @@ type FoldersResponse = {
   folders: Array<{ folder: string; count: number }>;
 };
 
-type CheckTokenResponse = User | { logged_in_as?: string; email?: string } | null;
+// === dHash analysis types (backend JSON) ===
+type DhashSeriesResponse = {
+  series_id: string;
+  image_ids: string[];
+};
 
+type DhashAnalysisResponse = {
+  album_id: string;
+  series: DhashSeriesResponse[];
+  singles: string[];
+  total_images?: number;
+  compared_pairs?: number;
+  mean_distance?: number;
+  max_distance?: number;
+  max_images?: number;
+  updated_at?: string | null;
+};
+
+type CheckTokenResponse =
+  | User
+  | { logged_in_as?: string; email?: string }
+  | null;
+
+// options for starting dHash analysis
+type AnalyzeAlbumOptions = {
+  maxDistance?: number;
+  maxImages?: number;
+};
+
+// === AUTH ===
 export const register = async (payload: RegisterPayload) => {
   await authClient.post('/register', payload);
 };
@@ -59,9 +87,8 @@ export const logout = async () => {
 
 export const checkToken = async (): Promise<User | null> => {
   const { data } = await authClient.get<CheckTokenResponse>('/check_token');
-  if (!data) {
-    return null;
-  }
+
+  if (!data) return null;
 
   if ('email' in data && data.email) {
     return { email: data.email };
@@ -74,6 +101,7 @@ export const checkToken = async (): Promise<User | null> => {
   return null;
 };
 
+// === PHOTOS ===
 const mapPhoto = (photo: RawPhoto): Photo => ({
   id: photo.hash ?? `${photo.username}-${photo.folder}-${photo.orig_filename}`,
   filename: photo.orig_filename,
@@ -84,13 +112,13 @@ const mapPhoto = (photo: RawPhoto): Photo => ({
   previewPath: `/download_preview/${photo.username}/${photo.folder}/${photo.orig_filename}`
 });
 
-export const fetchPhotos = async ({ folder, page = 1, limit = 20 }: PhotosParams): Promise<PaginatedPhotos> => {
+export const fetchPhotos = async ({
+  folder,
+  page = 1,
+  limit = 20
+}: PhotosParams): Promise<PaginatedPhotos> => {
   const config: AxiosRequestConfig = {
-    params: {
-      folder,
-      page,
-      limit
-    }
+    params: { folder, page, limit }
   };
 
   const { data } = await uploaderClient.get<PhotosResponse>('/photos', config);
@@ -107,43 +135,104 @@ export const fetchPhotos = async ({ folder, page = 1, limit = 20 }: PhotosParams
 
 export const fetchFolders = async (): Promise<Folder[]> => {
   const { data } = await uploaderClient.get<FoldersResponse>('/folders');
+
   return data.folders.map((folder) => ({
     name: folder.folder ?? 'default',
     photoCount: folder.count
   }));
 };
 
-export const uploadPhoto = async (file: File, folder?: string, onUploadProgress?: (progress: number) => void) => {
+// === dHash analysis mapping ===
+const mapDhashAnalysis = (data: DhashAnalysisResponse): DhashAnalysis => ({
+  albumId: data.album_id,
+  series: (data.series ?? []).map((s) => ({
+    seriesId: s.series_id,
+    imageIds: s.image_ids
+  })),
+  singles: data.singles ?? [],
+  totalImages: data.total_images,
+  comparedPairs: data.compared_pairs,
+  meanDistance: data.mean_distance,
+  maxDistance: data.max_distance,
+  maxImages: data.max_images,
+  updatedAt: data.updated_at ?? null
+});
+
+// === dHash ANALYSIS ===
+export const startDhashAnalysis = async (albumId: string, options?: AnalyzeAlbumOptions) => {
+  const payload: Record<string, number | undefined> = {};
+
+  if (typeof options?.maxDistance === 'number')
+    payload.max_distance = options.maxDistance;
+
+  if (typeof options?.maxImages === 'number')
+    payload.max_images = options.maxImages;
+
+  await uploaderClient.post(`/api/albums/${albumId}/analyze-dhash`, payload);
+};
+
+export const fetchDhashAnalysis = async (albumId: string): Promise<DhashAnalysis> => {
+  const { data } = await uploaderClient.get<DhashAnalysisResponse>(
+    `/api/albums/${albumId}/analysis-dhash`
+  );
+
+  return mapDhashAnalysis(data);
+};
+
+// === PHOTOS & FOLDERS ===
+export const uploadPhoto = async (
+  file: File,
+  folder?: string,
+  onUploadProgress?: (progress: number) => void
+) => {
   const formData = new FormData();
   formData.append('photo', file);
-  if (folder) {
-    formData.append('folder', folder);
-  }
+  if (folder) formData.append('folder', folder);
+
   await uploaderClient.post('/upload', formData, {
     onUploadProgress: (event) => {
       if (!onUploadProgress) return;
-      const progress = event.total ? Math.round((event.loaded / event.total) * 100) : 0;
+      const progress = event.total
+        ? Math.round((event.loaded / event.total) * 100)
+        : 0;
       onUploadProgress(progress);
     }
   });
 };
 
-export const uploadBatch = async (files: File[], folder?: string, onUploadProgress?: (progress: number, file: File) => void) => {
+export const uploadBatch = async (
+  files: File[],
+  folder?: string,
+  onUploadProgress?: (progress: number, file: File) => void
+) => {
   const formData = new FormData();
-  files.forEach((file) => {
-    formData.append('files', file);
-  });
-  if (folder) {
-    formData.append('folder', folder);
-  }
+  files.forEach((file) => formData.append('files', file));
+  if (folder) formData.append('folder', folder);
+
   await uploaderClient.post('/upload_batch', formData, {
     onUploadProgress: (event) => {
       if (!onUploadProgress) return;
-      const progress = event.total ? Math.round((event.loaded / event.total) * 100) : 0;
+      const progress = event.total
+        ? Math.round((event.loaded / event.total) * 100)
+        : 0;
       files.forEach((file) => onUploadProgress(progress, file));
     }
   });
 };
 
-export const getDownloadUrl = (photo: Photo) => `${getUploaderBaseUrl()}${photo.downloadPath}`;
-export const getPreviewUrl = (photo: Photo) => `${getUploaderBaseUrl()}${photo.previewPath}`;
+export const deletePhoto = async (photo: Photo) => {
+  const folder = encodeURIComponent(photo.folder);
+  const filename = encodeURIComponent(photo.filename);
+  await uploaderClient.delete(`/photos/${folder}/${filename}`);
+};
+
+export const deleteFolder = async (folder: string) => {
+  await uploaderClient.delete(`/folders/${encodeURIComponent(folder)}`);
+};
+
+// === URL HELPERS ===
+export const getDownloadUrl = (photo: Photo) =>
+  `${getUploaderBaseUrl()}${photo.downloadPath}`;
+
+export const getPreviewUrl = (photo: Photo) =>
+  `${getUploaderBaseUrl()}${photo.previewPath}`;

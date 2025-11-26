@@ -1,13 +1,16 @@
 import os
 import hashlib
+import logging
+import shutil
 from datetime import datetime
 from flask import Flask, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 from PIL import Image
-import logging
 from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
 from pymongo.errors import ServerSelectionTimeoutError
 from flask_cors import CORS
+
+from dhash_analysis import run_dhash_analysis
 
 USE_IN_MEMORY_DB = os.environ.get("USE_IN_MEMORY_DB") == "1"
 
@@ -44,12 +47,17 @@ if USE_IN_MEMORY_DB:
 else:
     client = MongoClient(mongo_uri or "mongodb://admin:admin123@mongo:27017/?authSource=admin")
 db = client["photo_analyzer"]
-app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 5000 * 1024 * 1024
 
 # === Конфіг ===
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
 PREVIEW_SIZE = (200, 200)
+
+# dHash config
+DEFAULT_DHASH_MAX_DISTANCE = 10   # чим більше — тим менш строго
+DEFAULT_DHASH_MAX_IMAGES = 5000
+
 
 if not USE_IN_MEMORY_DB:
     # === Retry MongoDB ===
@@ -85,6 +93,68 @@ def ensure_dirs(username, folder="default"):
     os.makedirs(pictures_dir, exist_ok=True)
     os.makedirs(previews_dir, exist_ok=True)
     return pictures_dir, previews_dir
+
+
+def build_photo_id(photo_doc):
+    return photo_doc.get("hash") or f"{photo_doc['username']}-{photo_doc['folder']}-{photo_doc['orig_filename']}"
+
+
+def _safe_remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return
+    except Exception:
+        logging.warning("Failed to remove file", extra={"path": path})
+
+
+def _remove_photo_files(username, folder, photo):
+    base_root = app.config["UPLOAD_ROOT"]
+    picture_path = os.path.join(base_root, username, "pictures", folder, photo["saved_filename"])
+    preview_path = os.path.join(base_root, username, "previews", folder, photo["preview_filename"])
+    _safe_remove(picture_path)
+    _safe_remove(preview_path)
+
+
+def _remove_photo_from_analysis(username, album_id, removed_photo_id):
+    doc = db.dhash_analyses.find_one({"username": username, "album_id": album_id})
+    if not doc:
+        return
+
+    singles = [pid for pid in doc.get("singles", []) if pid != removed_photo_id]
+    new_series = []
+    promoted_to_singles = []
+    changed = len(singles) != len(doc.get("singles", []))
+
+    for series in doc.get("series", []):
+        remaining = [pid for pid in series.get("image_ids", []) if pid != removed_photo_id]
+        if len(remaining) == len(series.get("image_ids", [])):
+            new_series.append(series)
+            continue
+        changed = True
+        if len(remaining) >= 2:
+            new_series.append({"series_id": series.get("series_id"), "image_ids": remaining})
+        elif len(remaining) == 1:
+            promoted_to_singles.append(remaining[0])
+
+    if not changed:
+        return
+
+    singles.extend(promoted_to_singles)
+
+    update_payload = {
+        "series": new_series,
+        "singles": singles,
+    }
+
+    if not new_series and not singles:
+        db.dhash_analyses.delete_one({"_id": doc["_id"]})
+        return
+
+    db.dhash_analyses.update_one(
+        {"_id": doc["_id"]},
+        {"$set": update_payload},
+    )
 
 
 # === Роути ===
@@ -180,8 +250,8 @@ def upload_batch():
 
     if not files:
         return jsonify({"error": "No files provided"}), 400
-    if len(files) > 20:
-        return jsonify({"error": "Too many files. Max 20"}), 400
+    # if len(files) > 20:
+    #     return jsonify({"error": "Too many files. Max 20"}), 400
 
     pictures_dir, previews_dir = ensure_dirs(username, folder)
     results = []
@@ -301,6 +371,174 @@ def download_preview(username, folder, orig_filename):
         return jsonify({"error": "Preview not found on disk"}), 404
 
     return send_file(preview_path, as_attachment=True)
+
+
+@app.route("/photos/<folder>/<orig_filename>", methods=["DELETE"])
+@jwt_required()
+def delete_photo(folder, orig_filename):
+    username = get_jwt_identity()
+    photo = db.photos.find_one({"username": username, "folder": folder, "orig_filename": orig_filename})
+    if not photo:
+        return jsonify({"error": "Photo not found."}), 404
+
+    _remove_photo_files(username, folder, photo)
+    db.photos.delete_one({"_id": photo["_id"]})
+    db.logs.insert_one({
+        "action": "delete_photo",
+        "email": username,
+        "filename": photo["saved_filename"],
+        "timestamp": datetime.utcnow(),
+        "status": "success",
+    })
+
+    _remove_photo_from_analysis(username, folder, build_photo_id(photo))
+
+    return jsonify({"status": "deleted"}), 200
+
+
+@app.route("/folders/<folder>", methods=["DELETE"])
+@jwt_required()
+def delete_folder(folder):
+    username = get_jwt_identity()
+    photos = list(db.photos.find({"username": username, "folder": folder}))
+    if not photos:
+        return jsonify({"error": "Folder not found or already empty."}), 404
+
+    for photo in photos:
+        _remove_photo_files(username, folder, photo)
+
+    db.photos.delete_many({"username": username, "folder": folder})
+    db.dhash_analyses.delete_one({"username": username, "album_id": folder})
+
+    base_root = app.config["UPLOAD_ROOT"]
+    pictures_dir = os.path.join(base_root, username, "pictures", folder)
+    previews_dir = os.path.join(base_root, username, "previews", folder)
+    shutil.rmtree(pictures_dir, ignore_errors=True)
+    shutil.rmtree(previews_dir, ignore_errors=True)
+
+    db.logs.insert_one({
+        "action": "delete_folder",
+        "email": username,
+        "folder": folder,
+        "timestamp": datetime.utcnow(),
+        "status": "success",
+    })
+
+    return jsonify({"status": "deleted", "removed_photos": len(photos)}), 200
+
+
+def _map_analysis_doc(doc):
+    return {
+        "album_id": doc.get("album_id"),
+        "series": doc.get("series", []),
+        "singles": doc.get("singles", []),
+        "total_images": doc.get("total_images", 0),
+        "compared_pairs": doc.get("compared_pairs", 0),
+        "mean_distance": doc.get("mean_distance", 0),
+        "max_distance": doc.get("max_distance"),
+        "max_images": doc.get("max_images"),
+        "updated_at": doc.get("updated_at").isoformat() if doc.get("updated_at") else None,
+    }
+
+
+def _load_album_entries(username, album_id, limit):
+    entries = []
+    cursor = (
+        db.photos.find({"username": username, "folder": album_id})
+        .sort("uploaded_at", 1)
+    )
+    for photo in cursor:
+        base_root = app.config["UPLOAD_ROOT"]
+        file_path = os.path.join(base_root, username, "pictures", album_id, photo["saved_filename"])
+        if not os.path.exists(file_path):
+            continue
+        entries.append({"path": file_path, "id": build_photo_id(photo)})
+        if len(entries) >= limit:
+            break
+    return entries
+
+
+@app.route("/api/albums/<album_id>/analyze-dhash", methods=["POST"])
+@jwt_required()
+def analyze_album(album_id):
+    username = get_jwt_identity()
+    payload = request.get_json(silent=True) or {}
+
+    # max_distance для dHash
+    try:
+        max_distance = int(payload.get("max_distance", DEFAULT_DHASH_MAX_DISTANCE))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid max_distance value."}), 400
+
+    # max_images для обмеження кількості фото
+    try:
+        max_images = int(payload.get("max_images", DEFAULT_DHASH_MAX_IMAGES))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid max_images value."}), 400
+
+    max_distance = max(0, min(max_distance, 64))  # 64 біти dHash
+    max_images = max(1, min(max_images, 200))
+
+    entries = _load_album_entries(username, album_id, max_images)
+    if not entries:
+        return jsonify({"error": "No images found for this album."}), 400
+
+    try:
+        raw_result = run_dhash_analysis(
+            [entry["path"] for entry in entries],
+            max_distance=max_distance,
+            max_images=max_images,
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except Exception:
+        logging.exception("Failed to run dHash analysis", extra={"album": album_id, "user": username})
+        return jsonify({"error": "Failed to analyze images."}), 500
+
+    path_to_id = {entry["path"]: entry["id"] for entry in entries}
+    converted_series = [
+        {
+            "series_id": series["series_id"],
+            "image_ids": [path_to_id.get(image_path, image_path) for image_path in series["image_ids"]],
+        }
+        for series in raw_result.get("series", [])
+    ]
+    converted_singles = [
+        path_to_id.get(image_path, image_path)
+        for image_path in raw_result.get("singles", [])
+    ]
+
+    db.dhash_analyses.update_one(
+        {"username": username, "album_id": album_id},
+        {
+            "$set": {
+                "username": username,
+                "album_id": album_id,
+                "series": converted_series,
+                "singles": converted_singles,
+                "total_images": raw_result.get("total_images", len(entries)),
+                "compared_pairs": raw_result.get("compared_pairs", 0),
+                "mean_distance": raw_result.get("mean_distance", 0),
+                "max_distance": raw_result.get("max_distance", max_distance),
+                "max_images": raw_result.get("max_images", max_images),
+                "updated_at": datetime.utcnow(),
+            }
+        },
+        upsert=True,
+    )
+
+    return jsonify({"album_id": album_id, "status": "completed"}), 200
+
+@app.route("/api/albums/<album_id>/analysis-dhash", methods=["GET"])
+@jwt_required()
+def get_album_analysis(album_id):
+    username = get_jwt_identity()
+    doc = db.dhash_analyses.find_one({"username": username, "album_id": album_id})
+    if not doc:
+        return jsonify({"error": "Analysis not found."}), 404
+
+    return jsonify(_map_analysis_doc(doc)), 200
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5000"))

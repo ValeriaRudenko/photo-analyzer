@@ -11,7 +11,7 @@ file_bp = Blueprint("file_bp", __name__)
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
 PREVIEW_SIZE = (200, 200)
-MAX_BATCH_FILES = 20
+MAX_BATCH_FILES = 2000
 
 
 # === Хелпери ===
