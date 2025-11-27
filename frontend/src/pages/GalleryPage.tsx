@@ -12,11 +12,13 @@ import {
   fetchFolders,
   fetchPhotos,
   fetchDhashAnalysis,
+  fetchAlbumQuality,
   getDownloadUrl,
   getPreviewUrl,
   startDhashAnalysis,
+  startQualityAnalysis,
 } from '../lib/api';
-import type { Folder, Photo, DhashAnalysis } from '../types';
+import type { AlbumQuality, DhashAnalysis, Folder, Photo, QualityMetrics } from '../types';
 
 const FOLDER_STORAGE_KEY = 'photo-analyzer-active-folder';
 
@@ -41,8 +43,20 @@ const GalleryPage = () => {
   const [analysisPhotoMap, setAnalysisPhotoMap] = useState<Record<string, Photo>>({});
   const [deletingPhotoIds, setDeletingPhotoIds] = useState<Record<string, boolean>>({});
   const [isDeletingFolder, setIsDeletingFolder] = useState(false);
+  const [qualityData, setQualityData] = useState<AlbumQuality | null>(null);
+  const [isQualityAnalyzing, setIsQualityAnalyzing] = useState(false);
+  const [isFetchingQuality, setIsFetchingQuality] = useState(false);
+  const [qualityError, setQualityError] = useState<string | null>(null);
 
   const folderNames = useMemo(() => folders.map((folder) => folder.name), [folders]);
+
+  const qualityMetricsMap = useMemo(() => {
+    if (!qualityData?.items.length) return {} as Record<string, QualityMetrics>;
+    return qualityData.items.reduce<Record<string, QualityMetrics>>((acc, item) => {
+      acc[item.photoId] = item;
+      return acc;
+    }, {});
+  }, [qualityData]);
 
   const updateAnalysisPhotoMap = useCallback((items: Photo[]) => {
     if (!items.length) return;
@@ -54,6 +68,30 @@ const GalleryPage = () => {
       return updated;
     });
   }, []);
+
+  const computeQualityScore = useCallback((metrics: QualityMetrics) => {
+    const baseSharpness = metrics.sharpness ?? 0;
+    const blurPenalty = (metrics.blurExtent ?? 0) * 1000;
+    const exposurePenalty = (metrics.overexposedRatio ?? 0) + (metrics.underexposedRatio ?? 0);
+    return baseSharpness - exposurePenalty * 2000 - blurPenalty;
+  }, []);
+
+  const sortImageIdsByQuality = useCallback(
+    (imageIds: string[]) => {
+      const scored = imageIds
+        .map((id) => ({ id, metrics: qualityMetricsMap[id] }))
+        .filter((entry): entry is { id: string; metrics: QualityMetrics } => Boolean(entry.metrics));
+
+      if (!scored.length) return imageIds;
+
+      scored.sort((a, b) => computeQualityScore(b.metrics) - computeQualityScore(a.metrics));
+      const scoredIds = scored.map((item) => item.id);
+      const missing = imageIds.filter((id) => !qualityMetricsMap[id]);
+
+      return [...scoredIds, ...missing];
+    },
+    [computeQualityScore, qualityMetricsMap]
+  );
 
   const loadFolders = useCallback(async () => {
     try {
@@ -118,17 +156,6 @@ const GalleryPage = () => {
     []
   );
 
-  const handleRefresh = useCallback(() => {
-    setNextPage(undefined);
-    void loadFolders();
-    void loadPhotos({ append: false, folder: selectedFolder, page: 1 });
-  }, [loadFolders, loadPhotos, selectedFolder]);
-
-  const handleViewPhoto = useCallback((photo: Photo) => {
-    setPreviewPhoto(photo);
-    setPreviewUrl(getDownloadUrl(photo));
-  }, []);
-
   const handleDownloadPhoto = useCallback((photo: Photo) => {
     const url = getDownloadUrl(photo);
     window.open(url, '_blank');
@@ -168,16 +195,51 @@ const GalleryPage = () => {
     [loadAnalysisPhotoMetadata]
   );
 
+  const loadQualityMetrics = useCallback(
+    async (folder: string) => {
+      setIsFetchingQuality(true);
+      setQualityError(null);
+      try {
+        const result = await fetchAlbumQuality(folder);
+        setQualityData(result);
+      } catch (error) {
+        if (axios.isAxiosError(error) && error.response?.status === 404) {
+          setQualityData(null);
+        } else {
+          console.error('Unable to load quality metrics.', error);
+          setQualityError('Failed to load quality metrics for this album.');
+        }
+      } finally {
+        setIsFetchingQuality(false);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     setAnalysisPhotoMap({});
     setHashAnalysis(null);
     setAnalysisError(null);
+    setQualityData(null);
+    setQualityError(null);
     if (!selectedFolder) {
       setIsFetchingAnalysis(false);
+      setIsFetchingQuality(false);
       return;
     }
     void fetchExistingAnalysis(selectedFolder);
-  }, [selectedFolder, fetchExistingAnalysis]);
+    void loadQualityMetrics(selectedFolder);
+  }, [selectedFolder, fetchExistingAnalysis, loadQualityMetrics]);
+
+  const handleRefresh = useCallback(() => {
+    setNextPage(undefined);
+    void loadFolders();
+    void loadPhotos({ append: false, folder: selectedFolder, page: 1 });
+    if (selectedFolder) {
+      void fetchExistingAnalysis(selectedFolder);
+      void loadQualityMetrics(selectedFolder);
+    }
+  }, [fetchExistingAnalysis, loadFolders, loadPhotos, loadQualityMetrics, selectedFolder]);
 
   const handleDeletePhoto = useCallback(
     async (photo: Photo) => {
@@ -238,33 +300,94 @@ const GalleryPage = () => {
     }
   }, [selectedFolder, loadAnalysisPhotoMetadata, showToast]);
 
+  const handleAnalyzeQuality = useCallback(async () => {
+    if (!selectedFolder) {
+      return;
+    }
+    setIsQualityAnalyzing(true);
+    setQualityError(null);
+    try {
+      await startQualityAnalysis(selectedFolder, { maxImages: 5000 });
+      await loadQualityMetrics(selectedFolder);
+      await loadAnalysisPhotoMetadata(selectedFolder);
+      showToast('Quality metrics updated.', 'success');
+    } catch (error) {
+      console.error(error);
+      setQualityError('Failed to analyze photo quality. Please try again.');
+      showToast('Failed to analyze photo quality. Please try again.', 'error');
+    } finally {
+      setIsQualityAnalyzing(false);
+    }
+  }, [selectedFolder, loadAnalysisPhotoMetadata, loadQualityMetrics, showToast]);
+
   const getPhotoById = useCallback(
     (imageId: string) => analysisPhotoMap[imageId] ?? photos.find((photo) => photo.id === imageId),
     [analysisPhotoMap, photos]
   );
 
-  const renderThumbnails = (imageIds: string[]) => (
+  const handleViewPhoto = useCallback((photo: Photo) => {
+    setPreviewPhoto(photo);
+    setPreviewUrl(getDownloadUrl(photo));
+  }, []);
+
+  const handleViewImageId = useCallback(
+    (imageId: string) => {
+      const photo = getPhotoById(imageId);
+      if (!photo) return;
+      setPreviewPhoto(photo);
+      setPreviewUrl(getDownloadUrl(photo));
+    },
+    [getPhotoById]
+  );
+
+  const renderThumbnails = (imageIds: string[], bestId?: string) => (
     <div className="flex flex-wrap gap-3">
       {imageIds.map((imageId) => {
         const photo = getPhotoById(imageId);
+        const metrics = qualityMetricsMap[imageId];
+        const isBestShot = Boolean(bestId && bestId === imageId && metrics);
         if (!photo) {
           return (
-            <div
-              key={imageId}
-              className="flex h-20 w-20 items-center justify-center rounded-xl border border-dashed border-white/20 bg-white/5 text-[10px] text-white/60"
-            >
-              Preview unavailable
+            <div key={imageId} className="relative">
+              <div className="flex h-20 w-20 items-center justify-center rounded-xl border border-dashed border-white/20 bg-white/5 text-[10px] text-white/60">
+                Preview unavailable
+              </div>
+              {isBestShot ? (
+                <span className="absolute left-1 top-1 rounded-full bg-emerald-500/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-50 shadow">
+                  Best shot
+                </span>
+              ) : null}
             </div>
           );
         }
         return (
-          <img
+          <button
             key={imageId}
-            src={getPreviewUrl(photo)}
-            alt={photo.filename}
-            title={photo.filename}
-            className="h-20 w-20 rounded-xl object-cover shadow-md"
-          />
+            type="button"
+            onClick={() => handleViewImageId(imageId)}
+            className="relative block bg-transparent p-0 text-left focus:outline-none focus:ring-2 focus:ring-emerald-400/70 focus:ring-offset-2 focus:ring-offset-black/60"
+          >
+            <img
+              src={getPreviewUrl(photo)}
+              alt={photo.filename}
+              title={photo.filename}
+              className={`h-20 w-20 rounded-xl object-cover shadow-md transition hover:scale-[1.02] ${
+                isBestShot ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-black/40' : ''
+              }`}
+            />
+            {isBestShot ? (
+              <span className="absolute left-1 top-1 rounded-full bg-emerald-500/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-50 shadow">
+                Best shot
+              </span>
+            ) : null}
+            {metrics ? (
+              <div className="absolute inset-x-1 bottom-1 rounded-lg bg-black/60 px-1 py-0.5 text-[10px] text-white/80 backdrop-blur">
+                S {metrics.sharpness !== null ? Math.round(metrics.sharpness) : '–'} · Blur{' '}
+                {metrics.blurExtent !== null ? Math.round(metrics.blurExtent * 100) : '–'}% · B{' '}
+                {metrics.brightness !== null ? Math.round(metrics.brightness) : '–'}
+              </div>
+            ) : null}
+          </button>
         );
       })}
     </div>
@@ -294,19 +417,56 @@ const GalleryPage = () => {
     }
 
     const hasSeries = hashAnalysis.series.length > 0;
+    const qualityLoading = isQualityAnalyzing || isFetchingQuality;
+    const hasQuality = Boolean(qualityData?.items.length);
+    const qualityUpdatedAt = qualityData?.updatedAt
+      ? new Date(qualityData.updatedAt).toLocaleString()
+      : null;
 
     return (
       <div className="flex flex-col gap-5">
+        <div className="rounded-xl border border-white/10 bg-black/30 p-3 text-xs text-white/70">
+          {qualityError ? (
+            <span className="text-red-300">{qualityError}</span>
+          ) : qualityLoading ? (
+            <span>Analyzing photo quality...</span>
+          ) : hasQuality ? (
+            <span>
+              Series are sorted by sharpness, blur, and exposure. Latest update {qualityUpdatedAt ?? 'recently'}.
+            </span>
+          ) : (
+            <span>Run quality analysis to rank photos and highlight the best shot in each series.</span>
+          )}
+        </div>
         {hasSeries ? (
-          hashAnalysis.series.map((series, index) => (
-            <div key={series.seriesId} className="rounded-xl border border-white/10 bg-white/5 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-white">
-                <span className="font-medium">Series #{index + 1}</span>
-                <span className="text-sm text-white/70">{series.imageIds.length} similar photos</span>
+          hashAnalysis.series.map((series, index) => {
+            const sortedImageIds = sortImageIdsByQuality(series.imageIds);
+            const topCandidateId = qualityMetricsMap[sortedImageIds[0]] ? sortedImageIds[0] : undefined;
+            const topCandidate = topCandidateId ? getPhotoById(topCandidateId) : undefined;
+            const topMetrics = topCandidateId ? qualityMetricsMap[topCandidateId] : undefined;
+
+            return (
+              <div key={series.seriesId} className="rounded-xl border border-white/10 bg-white/5 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-white">
+                  <div className="flex flex-col gap-1">
+                    <span className="font-medium">Series #{index + 1}</span>
+                    {topMetrics ? (
+                      <span className="text-xs text-emerald-200">
+                        Best shot: {topCandidate?.filename ?? topCandidateId} · Sharpness{' '}
+                        {topMetrics.sharpness !== null ? Math.round(topMetrics.sharpness) : '–'} · Blur{' '}
+                        {topMetrics.blurExtent !== null ? Math.round(topMetrics.blurExtent * 100) : '–'}% · Brightness{' '}
+                        {topMetrics.brightness !== null ? Math.round(topMetrics.brightness) : '–'}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-white/60">Run quality analysis to pick the best shot.</span>
+                    )}
+                  </div>
+                  <span className="text-sm text-white/70">{series.imageIds.length} similar photos</span>
+                </div>
+                <div className="mt-4">{renderThumbnails(sortedImageIds, topCandidateId)}</div>
               </div>
-              <div className="mt-4">{renderThumbnails(series.imageIds)}</div>
-            </div>
-          ))
+            );
+          })
         ) : (
           <p>No similar photo series were detected for this album.</p>
         )}
@@ -320,8 +480,12 @@ const GalleryPage = () => {
     );
   };
 
-  const analyzeDisabled = !selectedFolder || !photos.length || isAnalyzing || isLoading || isFetchingAnalysis;
+  const analyzeDisabled =
+    !selectedFolder || !photos.length || isAnalyzing || isLoading || isFetchingAnalysis || isQualityAnalyzing;
   const analyzeButtonLabel = isAnalyzing ? 'Analyzing similar photos...' : 'Analyze similar photos';
+  const analyzeQualityDisabled =
+    !selectedFolder || !photos.length || isQualityAnalyzing || isLoading || isFetchingQuality;
+  const analyzeQualityLabel = isQualityAnalyzing ? 'Analyzing quality...' : 'Analyze quality';
 
   const handleDeleteFolder = useCallback(async () => {
     if (!selectedFolder) {
@@ -338,6 +502,7 @@ const GalleryPage = () => {
       setSelectedFolder(undefined);
       setPhotos([]);
       setHashAnalysis(null);
+      setQualityData(null);
       setAnalysisPhotoMap({});
       setNextPage(undefined);
       void loadFolders();
@@ -357,21 +522,35 @@ const GalleryPage = () => {
         <div className="flex flex-col gap-6">
           <div className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-card/70 p-6 shadow-xl backdrop-blur">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
+              <div className="flex flex-col gap-2">
                 <h2 className="font-display text-2xl text-white">Similar photo analysis</h2>
                 <p className="text-sm text-white/60">Find series of similar photos inside the selected album.</p>
+                <p className="text-xs text-white/60">Quality metrics highlight and sort the best shot in each series.</p>
               </div>
-              <button
-                onClick={handleAnalyzeAlbum}
-                disabled={analyzeDisabled}
-                className={`rounded-2xl px-5 py-2 text-sm font-semibold transition ${
-                  analyzeDisabled
-                    ? 'cursor-not-allowed bg-white/10 text-white/40'
-                    : 'bg-gradient-to-r from-accentStart to-accentEnd text-white shadow-glow hover:opacity-90'
-                }`}
-              >
-                {analyzeButtonLabel}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={handleAnalyzeAlbum}
+                  disabled={analyzeDisabled}
+                  className={`rounded-2xl px-5 py-2 text-sm font-semibold transition ${
+                    analyzeDisabled
+                      ? 'cursor-not-allowed bg-white/10 text-white/40'
+                      : 'bg-gradient-to-r from-accentStart to-accentEnd text-white shadow-glow hover:opacity-90'
+                  }`}
+                >
+                  {analyzeButtonLabel}
+                </button>
+                <button
+                  onClick={handleAnalyzeQuality}
+                  disabled={analyzeQualityDisabled}
+                  className={`rounded-2xl px-5 py-2 text-sm font-semibold transition ${
+                    analyzeQualityDisabled
+                      ? 'cursor-not-allowed bg-white/10 text-white/40'
+                      : 'border border-emerald-300/60 bg-emerald-500/20 text-emerald-50 hover:bg-emerald-500/30'
+                  }`}
+                >
+                  {analyzeQualityLabel}
+                </button>
+              </div>
             </div>
             <div className="rounded-2xl border border-white/5 bg-black/20 p-4 text-sm text-white/70">
               {renderAnalysisContent()}

@@ -1,6 +1,14 @@
 import type { AxiosRequestConfig } from 'axios';
 import { authClient, uploaderClient, getUploaderBaseUrl } from './httpClient';
-import type { Folder, PaginatedPhotos, Photo, DhashAnalysis, User } from '../types';
+import type {
+  Folder,
+  PaginatedPhotos,
+  Photo,
+  DhashAnalysis,
+  AlbumQuality,
+  QualityMetrics,
+  User
+} from '../types';
 
 type LoginResponse = {
   token: string;
@@ -57,6 +65,21 @@ type DhashAnalysisResponse = {
   mean_distance?: number;
   max_distance?: number;
   max_images?: number;
+  updated_at?: string | null;
+};
+
+type QualityMetricsResponse = {
+  photo_id: string;
+  sharpness: number | null;
+  blur_extent: number | null;
+  brightness: number | null;
+  overexposed_ratio: number | null;
+  underexposed_ratio: number | null;
+};
+
+type AlbumQualityResponse = {
+  album_id: string;
+  items: QualityMetricsResponse[];
   updated_at?: string | null;
 };
 
@@ -177,6 +200,36 @@ export const fetchDhashAnalysis = async (albumId: string): Promise<DhashAnalysis
   );
 
   return mapDhashAnalysis(data);
+};
+
+const mapQualityMetrics = (item: QualityMetricsResponse): QualityMetrics => ({
+  photoId: item.photo_id,
+  sharpness: item.sharpness,
+  blurExtent: item.blur_extent,
+  brightness: item.brightness,
+  overexposedRatio: item.overexposed_ratio,
+  underexposedRatio: item.underexposed_ratio
+});
+
+// === QUALITY ANALYSIS ===
+export const startQualityAnalysis = async (albumId: string, options?: { maxImages?: number }) => {
+  const payload: Record<string, number | undefined> = {};
+
+  if (typeof options?.maxImages === 'number') {
+    payload.max_images = options.maxImages;
+  }
+
+  await uploaderClient.post(`/api/albums/${albumId}/analyze-quality`, payload);
+};
+
+export const fetchAlbumQuality = async (albumId: string): Promise<AlbumQuality> => {
+  const { data } = await uploaderClient.get<AlbumQualityResponse>(`/api/albums/${albumId}/quality`);
+
+  return {
+    albumId: data.album_id,
+    items: (data.items ?? []).map(mapQualityMetrics),
+    updatedAt: data.updated_at ?? null
+  };
 };
 
 // === PHOTOS & FOLDERS ===

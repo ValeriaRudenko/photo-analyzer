@@ -11,6 +11,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 from flask_cors import CORS
 
 from dhash_analysis import run_dhash_analysis
+from quality_analysis import analyze_quality
 
 USE_IN_MEMORY_DB = os.environ.get("USE_IN_MEMORY_DB") == "1"
 
@@ -57,6 +58,7 @@ PREVIEW_SIZE = (200, 200)
 # dHash config
 DEFAULT_DHASH_MAX_DISTANCE = 10   # чим більше — тим менш строго
 DEFAULT_DHASH_MAX_IMAGES = 5000
+DEFAULT_QUALITY_MAX_IMAGES = DEFAULT_DHASH_MAX_IMAGES
 
 
 if not USE_IN_MEMORY_DB:
@@ -441,7 +443,7 @@ def _map_analysis_doc(doc):
     }
 
 
-def _load_album_entries(username, album_id, limit):
+def _load_album_entries(username, album_id, limit=None):
     entries = []
     cursor = (
         db.photos.find({"username": username, "folder": album_id})
@@ -452,8 +454,8 @@ def _load_album_entries(username, album_id, limit):
         file_path = os.path.join(base_root, username, "pictures", album_id, photo["saved_filename"])
         if not os.path.exists(file_path):
             continue
-        entries.append({"path": file_path, "id": build_photo_id(photo)})
-        if len(entries) >= limit:
+        entries.append({"path": file_path, "id": build_photo_id(photo), "photo": photo})
+        if limit is not None and len(entries) >= limit:
             break
     return entries
 
@@ -528,6 +530,87 @@ def analyze_album(album_id):
     )
 
     return jsonify({"album_id": album_id, "status": "completed"}), 200
+
+
+@app.route("/api/albums/<album_id>/analyze-quality", methods=["POST"])
+@jwt_required()
+def analyze_album_quality(album_id):
+    username = get_jwt_identity()
+    payload = request.get_json(silent=True) or {}
+
+    try:
+        max_images = int(payload.get("max_images", DEFAULT_QUALITY_MAX_IMAGES))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid max_images value."}), 400
+
+    max_images = max(1, min(max_images, DEFAULT_QUALITY_MAX_IMAGES))
+
+    entries = _load_album_entries(username, album_id, max_images)
+    if not entries:
+        return jsonify({"error": "No images found for this album."}), 400
+
+    quality_results = analyze_quality([entry["path"] for entry in entries])
+    if not quality_results:
+        return jsonify({"error": "Failed to analyze image quality."}), 500
+
+    updated_at = datetime.utcnow()
+    for entry in entries:
+        metrics = quality_results.get(entry["path"])
+        if not metrics:
+            continue
+
+        db.photos.update_one(
+            {"_id": entry["photo"]["_id"]},
+            {
+                "$set": {
+                    "sharpness": metrics.get("sharpness"),
+                    "blur_extent": metrics.get("blur_extent"),
+                    "brightness": metrics.get("brightness"),
+                    "overexposed_ratio": metrics.get("overexposed_ratio"),
+                    "underexposed_ratio": metrics.get("underexposed_ratio"),
+                    "quality_updated_at": updated_at,
+                }
+            },
+        )
+
+    return jsonify({
+        "album_id": album_id,
+        "status": "completed",
+        "total_images": len(quality_results),
+    }), 200
+
+
+@app.route("/api/albums/<album_id>/quality", methods=["GET"])
+@jwt_required()
+def get_album_quality(album_id):
+    username = get_jwt_identity()
+
+    photos = list(db.photos.find({"username": username, "folder": album_id}))
+    if not photos:
+        return jsonify({"error": "No photos found for this album."}), 404
+
+    items = []
+    latest_updated = None
+
+    for photo in photos:
+        quality_updated_at = photo.get("quality_updated_at")
+        if quality_updated_at:
+            latest_updated = max(latest_updated or quality_updated_at, quality_updated_at)
+
+        items.append({
+            "photo_id": build_photo_id(photo),
+            "sharpness": photo.get("sharpness"),
+            "blur_extent": photo.get("blur_extent"),
+            "brightness": photo.get("brightness"),
+            "overexposed_ratio": photo.get("overexposed_ratio"),
+            "underexposed_ratio": photo.get("underexposed_ratio"),
+        })
+
+    return jsonify({
+        "album_id": album_id,
+        "items": items,
+        "updated_at": latest_updated.isoformat() if latest_updated else None,
+    }), 200
 
 @app.route("/api/albums/<album_id>/analysis-dhash", methods=["GET"])
 @jwt_required()

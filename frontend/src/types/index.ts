@@ -12,6 +12,21 @@ export interface Photo {
   previewPath: string;
 }
 
+export interface QualityMetrics {
+  photoId: string;
+  sharpness: number | null;
+  blurExtent: number | null;
+  brightness: number | null;
+  overexposedRatio: number | null;
+  underexposedRatio: number | null;
+}
+
+export interface AlbumQuality {
+  albumId: string;
+  items: QualityMetrics[];
+  updatedAt?: string | null;
+}
+
 export interface Folder {
   name: string;
   photoCount: number;
