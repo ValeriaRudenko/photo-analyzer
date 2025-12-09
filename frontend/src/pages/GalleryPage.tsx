@@ -70,25 +70,76 @@ const GalleryPage = () => {
   }, []);
 
   const computeQualityScore = useCallback((metrics: QualityMetrics) => {
-    const baseSharpness = metrics.sharpness ?? 0;
-    const blurPenalty = (metrics.blurExtent ?? 0) * 1000;
-    const exposurePenalty = (metrics.overexposedRatio ?? 0) + (metrics.underexposedRatio ?? 0);
-    return baseSharpness - exposurePenalty * 2000 - blurPenalty;
+    const sharpness = metrics.sharpness ?? 0;
+    const blur = metrics.blurExtent ?? 0;
+    const over = metrics.overexposedRatio ?? 0;
+    const under = metrics.underexposedRatio ?? 0;
+    const brightness = metrics.brightness ?? 0;
+
+    const sharpComponent = Math.log10(1 + sharpness) * 10;
+    const blurPenalty = blur * 10;
+    const exposurePenalty = (over + under) * 40;
+    const targetBrightness = 140;
+    const brightnessPenalty = Math.abs(brightness - targetBrightness) / 10;
+
+    let score = sharpComponent - blurPenalty - exposurePenalty - brightnessPenalty;
+
+    const facesCount = metrics.facesCount ?? 0;
+    const closedEyes = metrics.closedEyesCount ?? 0;
+
+    if (facesCount > 0) {
+      if (closedEyes > 0) {
+        score -= closedEyes * 5;
+      } else if (metrics.allEyesOpen) {
+        score += 5;
+      }
+    }
+
+    return score;
   }, []);
 
-  const sortImageIdsByQuality = useCallback(
+  const rankImagesByQuality = useCallback(
     (imageIds: string[]) => {
       const scored = imageIds
-        .map((id) => ({ id, metrics: qualityMetricsMap[id] }))
-        .filter((entry): entry is { id: string; metrics: QualityMetrics } => Boolean(entry.metrics));
+        .map((id) => {
+          const metrics = qualityMetricsMap[id];
+          if (!metrics) return null;
+          return { id, metrics, score: computeQualityScore(metrics) };
+        })
+        .filter((entry): entry is { id: string; metrics: QualityMetrics; score: number } => Boolean(entry));
 
-      if (!scored.length) return imageIds;
+      if (!scored.length) return { orderedIds: imageIds, best: undefined };
 
-      scored.sort((a, b) => computeQualityScore(b.metrics) - computeQualityScore(a.metrics));
-      const scoredIds = scored.map((item) => item.id);
+      const withFaces = scored.filter((item) => (item.metrics.facesCount ?? 0) > 0);
+      const allEyesOpen = withFaces.filter((item) => (item.metrics.closedEyesCount ?? 0) === 0);
+
+      let best: { id: string; metrics: QualityMetrics; score: number } | undefined;
+
+      if (allEyesOpen.length) {
+        best = allEyesOpen.reduce((prev, curr) => (curr.score > prev.score ? curr : prev));
+      } else if (withFaces.length) {
+        best = withFaces
+          .slice()
+          .sort((a, b) => {
+            const aClosed = a.metrics.closedEyesCount ?? 0;
+            const bClosed = b.metrics.closedEyesCount ?? 0;
+            if (aClosed !== bClosed) return aClosed - bClosed;
+            return b.score - a.score;
+          })[0];
+      } else {
+        best = scored.slice().sort((a, b) => b.score - a.score)[0];
+      }
+
+      const remaining = scored
+        .filter((item) => item.id !== best?.id)
+        .sort((a, b) => b.score - a.score)
+        .map((item) => item.id);
+
       const missing = imageIds.filter((id) => !qualityMetricsMap[id]);
 
-      return [...scoredIds, ...missing];
+      const orderedIds = best ? [best.id, ...remaining, ...missing] : [...remaining, ...missing];
+
+      return { orderedIds, best };
     },
     [computeQualityScore, qualityMetricsMap]
   );
@@ -440,10 +491,30 @@ const GalleryPage = () => {
         </div>
         {hasSeries ? (
           hashAnalysis.series.map((series, index) => {
-            const sortedImageIds = sortImageIdsByQuality(series.imageIds);
-            const topCandidateId = qualityMetricsMap[sortedImageIds[0]] ? sortedImageIds[0] : undefined;
+            const { orderedIds, best } = rankImagesByQuality(series.imageIds);
+            const topCandidateId = best?.id;
             const topCandidate = topCandidateId ? getPhotoById(topCandidateId) : undefined;
-            const topMetrics = topCandidateId ? qualityMetricsMap[topCandidateId] : undefined;
+            const topMetrics = best?.metrics;
+
+            const facesLabel = (() => {
+              if (!topMetrics) return null;
+              const facesCount = topMetrics.facesCount ?? 0;
+              const closedEyes = topMetrics.closedEyesCount ?? 0;
+
+              if (facesCount === 0) {
+                return 'Faces: 0 (not penalized)';
+              }
+
+              if (closedEyes > 0) {
+                return `Faces: ${facesCount}, closed eyes: ${closedEyes}`;
+              }
+
+              if (topMetrics.allEyesOpen) {
+                return `Faces: ${facesCount}, all eyes open`;
+              }
+
+              return `Faces: ${facesCount}`;
+            })();
 
             return (
               <div key={series.seriesId} className="rounded-xl border border-white/10 bg-white/5 p-4">
@@ -456,6 +527,7 @@ const GalleryPage = () => {
                         {topMetrics.sharpness !== null ? Math.round(topMetrics.sharpness) : '–'} · Blur{' '}
                         {topMetrics.blurExtent !== null ? Math.round(topMetrics.blurExtent * 100) : '–'}% · Brightness{' '}
                         {topMetrics.brightness !== null ? Math.round(topMetrics.brightness) : '–'}
+                        {facesLabel ? ` · ${facesLabel}` : ''}
                       </span>
                     ) : (
                       <span className="text-xs text-white/60">Run quality analysis to pick the best shot.</span>
@@ -463,7 +535,7 @@ const GalleryPage = () => {
                   </div>
                   <span className="text-sm text-white/70">{series.imageIds.length} similar photos</span>
                 </div>
-                <div className="mt-4">{renderThumbnails(sortedImageIds, topCandidateId)}</div>
+                <div className="mt-4">{renderThumbnails(orderedIds, topCandidateId)}</div>
               </div>
             );
           })

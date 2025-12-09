@@ -11,6 +11,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 from flask_cors import CORS
 
 from dhash_analysis import run_dhash_analysis
+from eye_analysis import analyze_eyes
 from quality_analysis import analyze_quality
 
 USE_IN_MEMORY_DB = os.environ.get("USE_IN_MEMORY_DB") == "1"
@@ -549,15 +550,23 @@ def analyze_album_quality(album_id):
     if not entries:
         return jsonify({"error": "No images found for this album."}), 400
 
-    quality_results = analyze_quality([entry["path"] for entry in entries])
-    if not quality_results:
+    image_paths = [entry["path"] for entry in entries]
+
+    quality_results = analyze_quality(image_paths)
+    eye_results = analyze_eyes(image_paths)
+
+    if not quality_results and not eye_results:
         return jsonify({"error": "Failed to analyze image quality."}), 500
 
     updated_at = datetime.utcnow()
+    processed_paths = set()
     for entry in entries:
-        metrics = quality_results.get(entry["path"])
-        if not metrics:
+        metrics = quality_results.get(entry["path"], {})
+        eyes = eye_results.get(entry["path"], {})
+        if not metrics and not eyes:
             continue
+
+        processed_paths.add(entry["path"])
 
         db.photos.update_one(
             {"_id": entry["photo"]["_id"]},
@@ -568,6 +577,9 @@ def analyze_album_quality(album_id):
                     "brightness": metrics.get("brightness"),
                     "overexposed_ratio": metrics.get("overexposed_ratio"),
                     "underexposed_ratio": metrics.get("underexposed_ratio"),
+                    "faces_count": eyes.get("faces_count"),
+                    "closed_eyes_count": eyes.get("closed_eyes_count"),
+                    "all_eyes_open": eyes.get("all_eyes_open"),
                     "quality_updated_at": updated_at,
                 }
             },
@@ -576,7 +588,7 @@ def analyze_album_quality(album_id):
     return jsonify({
         "album_id": album_id,
         "status": "completed",
-        "total_images": len(quality_results),
+        "total_images": len(processed_paths),
     }), 200
 
 
@@ -604,6 +616,9 @@ def get_album_quality(album_id):
             "brightness": photo.get("brightness"),
             "overexposed_ratio": photo.get("overexposed_ratio"),
             "underexposed_ratio": photo.get("underexposed_ratio"),
+            "faces_count": photo.get("faces_count"),
+            "closed_eyes_count": photo.get("closed_eyes_count"),
+            "all_eyes_open": photo.get("all_eyes_open"),
         })
 
     return jsonify({

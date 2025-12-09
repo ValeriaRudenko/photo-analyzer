@@ -75,6 +75,9 @@ type QualityMetricsResponse = {
   brightness: number | null;
   overexposed_ratio: number | null;
   underexposed_ratio: number | null;
+  faces_count?: number | null;
+  closed_eyes_count?: number | null;
+  all_eyes_open?: boolean | null;
 };
 
 type AlbumQualityResponse = {
@@ -208,7 +211,10 @@ const mapQualityMetrics = (item: QualityMetricsResponse): QualityMetrics => ({
   blurExtent: item.blur_extent,
   brightness: item.brightness,
   overexposedRatio: item.overexposed_ratio,
-  underexposedRatio: item.underexposed_ratio
+  underexposedRatio: item.underexposed_ratio,
+  facesCount: item.faces_count ?? null,
+  closedEyesCount: item.closed_eyes_count ?? null,
+  allEyesOpen: item.all_eyes_open ?? null
 });
 
 // === QUALITY ANALYSIS ===

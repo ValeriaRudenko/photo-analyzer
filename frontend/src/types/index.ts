@@ -19,6 +19,9 @@ export interface QualityMetrics {
   brightness: number | null;
   overexposedRatio: number | null;
   underexposedRatio: number | null;
+  facesCount?: number | null;
+  closedEyesCount?: number | null;
+  allEyesOpen?: boolean | null;
 }
 
 export interface AlbumQuality {
