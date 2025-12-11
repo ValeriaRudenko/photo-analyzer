@@ -9,3 +9,4 @@ mongomock
 flask-cors
 mediapipe
 opencv-python
+python-dotenv

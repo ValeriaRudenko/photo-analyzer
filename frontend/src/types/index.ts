@@ -12,6 +12,11 @@ export interface Photo {
   previewPath: string;
 }
 
+export interface PhotoIdentifier {
+  folder: string;
+  filename: string;
+}
+
 export interface QualityMetrics {
   photoId: string;
   sharpness: number | null;

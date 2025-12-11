@@ -9,16 +9,26 @@ import { useToast } from '../context/ToastContext';
 import {
   deleteFolder,
   deletePhoto,
+  deletePhotosBulk,
   fetchFolders,
   fetchPhotos,
   fetchDhashAnalysis,
   fetchAlbumQuality,
   getDownloadUrl,
   getPreviewUrl,
+  downloadPhotosBulk,
+  movePhotos,
   startDhashAnalysis,
   startQualityAnalysis,
 } from '../lib/api';
-import type { AlbumQuality, DhashAnalysis, Folder, Photo, QualityMetrics } from '../types';
+import type {
+  AlbumQuality,
+  DhashAnalysis,
+  Folder,
+  Photo,
+  QualityMetrics,
+  PhotoIdentifier
+} from '../types';
 
 const FOLDER_STORAGE_KEY = 'photo-analyzer-active-folder';
 
@@ -42,11 +52,15 @@ const GalleryPage = () => {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisPhotoMap, setAnalysisPhotoMap] = useState<Record<string, Photo>>({});
   const [deletingPhotoIds, setDeletingPhotoIds] = useState<Record<string, boolean>>({});
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(new Set());
   const [isDeletingFolder, setIsDeletingFolder] = useState(false);
   const [qualityData, setQualityData] = useState<AlbumQuality | null>(null);
   const [isQualityAnalyzing, setIsQualityAnalyzing] = useState(false);
   const [isFetchingQuality, setIsFetchingQuality] = useState(false);
   const [qualityError, setQualityError] = useState<string | null>(null);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+  const [isBulkDownloading, setIsBulkDownloading] = useState(false);
+  const [isMovingPhotos, setIsMovingPhotos] = useState(false);
 
   const folderNames = useMemo(() => folders.map((folder) => folder.name), [folders]);
 
@@ -58,6 +72,13 @@ const GalleryPage = () => {
     }, {});
   }, [qualityData]);
 
+  const selectedPhotos = useMemo(
+    () => photos.filter((photo) => selectedPhotoIds.has(photo.id)),
+    [photos, selectedPhotoIds]
+  );
+
+  const hasSelection = selectedPhotoIds.size > 0;
+
   const updateAnalysisPhotoMap = useCallback((items: Photo[]) => {
     if (!items.length) return;
     setAnalysisPhotoMap((current) => {
@@ -68,6 +89,39 @@ const GalleryPage = () => {
       return updated;
     });
   }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedPhotoIds(new Set());
+  }, []);
+
+  const toggleSelectPhoto = useCallback((photo: Photo) => {
+    setSelectedPhotoIds((current) => {
+      const updated = new Set(current);
+      if (updated.has(photo.id)) {
+        updated.delete(photo.id);
+      } else {
+        updated.add(photo.id);
+      }
+      return updated;
+    });
+  }, []);
+
+  useEffect(() => {
+    setSelectedPhotoIds((current) => {
+      const updated = new Set<string>();
+      photos.forEach((photo) => {
+        if (current.has(photo.id)) {
+          updated.add(photo.id);
+        }
+      });
+      return updated;
+    });
+  }, [photos]);
+
+  const buildIdentifierKey = useCallback(
+    (identifier: PhotoIdentifier) => `${identifier.folder}|${identifier.filename}`,
+    []
+  );
 
   const computeQualityScore = useCallback((metrics: QualityMetrics) => {
     const sharpness = metrics.sharpness ?? 0;
@@ -196,6 +250,7 @@ const GalleryPage = () => {
     (folder?: string) => {
       setSelectedFolder(folder);
       setNextPage(undefined);
+      clearSelection();
       if (typeof window !== 'undefined') {
         if (folder) {
           localStorage.setItem(FOLDER_STORAGE_KEY, folder);
@@ -204,7 +259,7 @@ const GalleryPage = () => {
         }
       }
     },
-    []
+    [clearSelection]
   );
 
   const handleDownloadPhoto = useCallback((photo: Photo) => {
@@ -284,13 +339,21 @@ const GalleryPage = () => {
 
   const handleRefresh = useCallback(() => {
     setNextPage(undefined);
+    clearSelection();
     void loadFolders();
     void loadPhotos({ append: false, folder: selectedFolder, page: 1 });
     if (selectedFolder) {
       void fetchExistingAnalysis(selectedFolder);
       void loadQualityMetrics(selectedFolder);
     }
-  }, [fetchExistingAnalysis, loadFolders, loadPhotos, loadQualityMetrics, selectedFolder]);
+  }, [
+    clearSelection,
+    fetchExistingAnalysis,
+    loadFolders,
+    loadPhotos,
+    loadQualityMetrics,
+    selectedFolder
+  ]);
 
   const handleDeletePhoto = useCallback(
     async (photo: Photo) => {
@@ -306,6 +369,11 @@ const GalleryPage = () => {
         setAnalysisPhotoMap((current) => {
           const updated = { ...current };
           delete updated[photo.id];
+          return updated;
+        });
+        setSelectedPhotoIds((current) => {
+          const updated = new Set(current);
+          updated.delete(photo.id);
           return updated;
         });
         void loadFolders();
@@ -329,6 +397,140 @@ const GalleryPage = () => {
     },
     [fetchExistingAnalysis, loadFolders, selectedFolder, showToast]
   );
+
+  const identifiersFromPhotos = useCallback(
+    (items: Photo[]): PhotoIdentifier[] =>
+      items.map((item) => ({ folder: item.folder, filename: item.filename })),
+    []
+  );
+
+  const handleDeleteSelected = useCallback(async () => {
+    if (!selectedPhotos.length) return;
+    const confirmed = window.confirm(
+      `Delete ${selectedPhotos.length} selected photo${selectedPhotos.length > 1 ? 's' : ''}? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setIsBulkDeleting(true);
+    try {
+      const response = await deletePhotosBulk(identifiersFromPhotos(selectedPhotos));
+      const deletedKeys = new Set(
+        response.results
+          .filter((item) => item.status === 'deleted')
+          .map((item) => buildIdentifierKey({ folder: item.folder ?? '', filename: item.filename ?? '' }))
+      );
+
+      if (deletedKeys.size) {
+        setPhotos((current) => current.filter((photo) => !deletedKeys.has(buildIdentifierKey(photo))));
+        setAnalysisPhotoMap((current) => {
+          const updated = { ...current };
+          Object.values(updated).forEach((photo) => {
+            if (deletedKeys.has(buildIdentifierKey(photo))) {
+              delete updated[photo.id];
+            }
+          });
+          return updated;
+        });
+        showToast('Selected photos deleted.', 'success');
+      } else {
+        showToast('No selected photos were deleted.', 'info');
+      }
+    } catch (error) {
+      console.error(error);
+      showToast('Failed to delete selected photos. Please try again.', 'error');
+    } finally {
+      clearSelection();
+      setIsBulkDeleting(false);
+    }
+  }, [
+    buildIdentifierKey,
+    clearSelection,
+    deletePhotosBulk,
+    identifiersFromPhotos,
+    selectedPhotos,
+    setAnalysisPhotoMap,
+    setPhotos,
+    showToast
+  ]);
+
+  const handleDownloadSelected = useCallback(async () => {
+    if (!selectedPhotos.length) return;
+    setIsBulkDownloading(true);
+    try {
+      const blob = await downloadPhotosBulk(identifiersFromPhotos(selectedPhotos));
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = selectedFolder ? `${selectedFolder}-photos.zip` : 'photos.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      showToast('Download started.', 'success');
+    } catch (error) {
+      console.error(error);
+      showToast('Failed to download selected photos. Please try again.', 'error');
+    } finally {
+      setIsBulkDownloading(false);
+    }
+  }, [identifiersFromPhotos, selectedFolder, selectedPhotos, showToast]);
+
+  const handleMoveSelected = useCallback(async () => {
+    if (!selectedPhotos.length) return;
+    const targetFolder = window.prompt('Move selected photos to folder:', selectedFolder ?? '')?.trim();
+
+    if (!targetFolder) return;
+
+    setIsMovingPhotos(true);
+    try {
+      const response = await movePhotos(identifiersFromPhotos(selectedPhotos), targetFolder);
+      const movedKeys = new Set(
+        response.results
+          .filter((item) => item.status === 'moved' && item.folder && item.filename)
+          .map((item) => buildIdentifierKey({ folder: item.folder!, filename: item.filename! }))
+      );
+
+      if (!movedKeys.size) {
+        showToast('No photos were moved.', 'info');
+        return;
+      }
+
+      setPhotos((current) => {
+        const updated = current.map((photo) => {
+          if (!movedKeys.has(buildIdentifierKey(photo))) return photo;
+
+          const updatedFolder = targetFolder;
+          return {
+            ...photo,
+            folder: updatedFolder,
+            downloadPath: `/download/${photo.username}/${updatedFolder}/${photo.filename}`,
+            previewPath: `/download_preview/${photo.username}/${updatedFolder}/${photo.filename}`
+          };
+        });
+
+        if (!selectedFolder) return updated;
+        return updated.filter((photo) => photo.folder === selectedFolder);
+      });
+
+      clearSelection();
+      showToast('Selected photos moved.', 'success');
+      void loadFolders();
+    } catch (error) {
+      console.error(error);
+      showToast('Failed to move selected photos. Please try again.', 'error');
+    } finally {
+      setIsMovingPhotos(false);
+    }
+  }, [
+    buildIdentifierKey,
+    clearSelection,
+    identifiersFromPhotos,
+    loadFolders,
+    movePhotos,
+    selectedFolder,
+    selectedPhotos,
+    showToast
+  ]);
 
   const handleAnalyzeAlbum = useCallback(async () => {
     if (!selectedFolder) {
@@ -670,6 +872,59 @@ const GalleryPage = () => {
                 ) : null}
               </div>
             </div>
+            <div className="flex flex-col gap-3 rounded-2xl border border-white/5 bg-black/30 p-4 text-sm text-white/80">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="rounded-full bg-white/10 px-3 py-1 text-xs uppercase tracking-wide text-white/70">
+                  Selected {selectedPhotos.length}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={handleDownloadSelected}
+                    disabled={!hasSelection || isBulkDownloading}
+                    className={`rounded-2xl px-4 py-2 text-xs font-semibold transition ${
+                      !hasSelection || isBulkDownloading
+                        ? 'cursor-not-allowed bg-white/5 text-white/40'
+                        : 'bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    {isBulkDownloading ? 'Preparing download…' : 'Download selected'}
+                  </button>
+                  <button
+                    onClick={handleMoveSelected}
+                    disabled={!hasSelection || isMovingPhotos}
+                    className={`rounded-2xl px-4 py-2 text-xs font-semibold transition ${
+                      !hasSelection || isMovingPhotos
+                        ? 'cursor-not-allowed bg-white/5 text-white/40'
+                        : 'bg-amber-500/20 text-amber-50 hover:bg-amber-500/30'
+                    }`}
+                  >
+                    {isMovingPhotos ? 'Moving…' : 'Move selected'}
+                  </button>
+                  <button
+                    onClick={handleDeleteSelected}
+                    disabled={!hasSelection || isBulkDeleting}
+                    className={`rounded-2xl px-4 py-2 text-xs font-semibold transition ${
+                      !hasSelection || isBulkDeleting
+                        ? 'cursor-not-allowed bg-white/5 text-white/40'
+                        : 'bg-red-500/80 text-white hover:bg-red-500'
+                    }`}
+                  >
+                    {isBulkDeleting ? 'Deleting…' : 'Delete selected'}
+                  </button>
+                  <button
+                    onClick={clearSelection}
+                    disabled={!hasSelection}
+                    className={`rounded-2xl px-4 py-2 text-xs font-semibold transition ${
+                      !hasSelection
+                        ? 'cursor-not-allowed bg-white/5 text-white/40'
+                        : 'border border-white/10 bg-white/5 text-white hover:bg-white/10'
+                    }`}
+                  >
+                    Clear selection
+                  </button>
+                </div>
+              </div>
+            </div>
             {isLoading ? (
               <div className="flex min-h-[300px] items-center justify-center text-white/70">Loading photos...</div>
             ) : photos.length ? (
@@ -681,6 +936,8 @@ const GalleryPage = () => {
                   onDelete={handleDeletePhoto}
                   deletingPhotoIds={deletingPhotoIds}
                   getPreview={(photo) => getPreviewUrl(photo)}
+                  selectedIds={selectedPhotoIds}
+                  onToggleSelect={toggleSelectPhoto}
                 />
                 {nextPage ? (
                   <button

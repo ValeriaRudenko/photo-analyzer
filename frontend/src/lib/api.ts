@@ -28,6 +28,18 @@ type PhotosParams = {
   limit?: number;
 };
 
+export type PhotoIdentifier = {
+  folder: string;
+  filename: string;
+};
+
+type BulkActionResult = {
+  folder: string | null;
+  filename: string | null;
+  status: string;
+  target_folder?: string;
+};
+
 type RawPhoto = {
   username: string;
   folder: string;
@@ -283,6 +295,34 @@ export const deletePhoto = async (photo: Photo) => {
   const folder = encodeURIComponent(photo.folder);
   const filename = encodeURIComponent(photo.filename);
   await uploaderClient.delete(`/photos/${folder}/${filename}`);
+};
+
+export const deletePhotosBulk = async (photos: PhotoIdentifier[]) => {
+  const { data } = await uploaderClient.post<{ deleted: number; results: BulkActionResult[] }>(
+    '/photos/bulk-delete',
+    { photos }
+  );
+
+  return data;
+};
+
+export const movePhotos = async (photos: PhotoIdentifier[], targetFolder: string) => {
+  const { data } = await uploaderClient.post<{ moved: number; results: BulkActionResult[] }>(
+    '/photos/move',
+    { photos, target_folder: targetFolder }
+  );
+
+  return data;
+};
+
+export const downloadPhotosBulk = async (photos: PhotoIdentifier[]) => {
+  const response = await uploaderClient.post<Blob>(
+    '/download/bulk',
+    { photos },
+    { responseType: 'blob' }
+  );
+
+  return response.data;
 };
 
 export const deleteFolder = async (folder: string) => {

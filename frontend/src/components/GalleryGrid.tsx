@@ -8,9 +8,20 @@ interface GalleryGridProps {
   getPreview: (photo: Photo) => string;
   onDelete: (photo: Photo) => void;
   deletingPhotoIds?: Record<string, boolean>;
+  selectedIds: Set<string>;
+  onToggleSelect: (photo: Photo) => void;
 }
 
-const GalleryGrid = ({ photos, onView, onDownload, getPreview, onDelete, deletingPhotoIds = {} }: GalleryGridProps) => (
+const GalleryGrid = ({
+  photos,
+  onView,
+  onDownload,
+  getPreview,
+  onDelete,
+  deletingPhotoIds = {},
+  selectedIds,
+  onToggleSelect
+}: GalleryGridProps) => (
   <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
     {photos.map((photo) => (
       <PhotoCard
@@ -21,6 +32,8 @@ const GalleryGrid = ({ photos, onView, onDownload, getPreview, onDelete, deletin
         onDelete={onDelete}
         isDeleting={Boolean(deletingPhotoIds[photo.id])}
         previewUrl={getPreview(photo)}
+        selected={selectedIds.has(photo.id)}
+        onToggleSelect={onToggleSelect}
       />
     ))}
   </div>

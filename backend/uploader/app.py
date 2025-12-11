@@ -3,16 +3,21 @@ import hashlib
 import logging
 import shutil
 from datetime import datetime
+from io import BytesIO
+import zipfile
 from flask import Flask, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 from PIL import Image
 from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity
 from pymongo.errors import ServerSelectionTimeoutError
 from flask_cors import CORS
+from dotenv import load_dotenv
 
 from dhash_analysis import run_dhash_analysis
 from eye_analysis import analyze_eyes
 from quality_analysis import analyze_quality
+
+load_dotenv()
 
 USE_IN_MEMORY_DB = os.environ.get("USE_IN_MEMORY_DB") == "1"
 
@@ -49,7 +54,17 @@ if USE_IN_MEMORY_DB:
 else:
     client = MongoClient(mongo_uri or "mongodb://admin:admin123@mongo:27017/?authSource=admin")
 db = client["photo_analyzer"]
-app.config["MAX_CONTENT_LENGTH"] = 5000 * 1024 * 1024
+
+def _get_max_file_size_bytes():
+    try:
+        max_megabytes = float(os.environ.get("MAX_FILE_SIZE_MB", "5"))
+    except ValueError:
+        max_megabytes = 5
+    max_megabytes = max(0.1, max_megabytes)
+    return int(max_megabytes * 1024 * 1024)
+
+
+app.config["MAX_CONTENT_LENGTH"] = _get_max_file_size_bytes()
 
 # === Конфіг ===
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
@@ -158,6 +173,36 @@ def _remove_photo_from_analysis(username, album_id, removed_photo_id):
         {"_id": doc["_id"]},
         {"$set": update_payload},
     )
+
+
+def _build_photo_query(username, folder, orig_filename):
+    return {"username": username, "folder": folder, "orig_filename": orig_filename}
+
+
+def _move_photo_files(base_root, username, source_folder, target_folder, photo_doc):
+    ensure_dirs(username, target_folder)
+
+    source_picture = os.path.join(
+        base_root, username, "pictures", source_folder, photo_doc["saved_filename"]
+    )
+    source_preview = os.path.join(
+        base_root, username, "previews", source_folder, photo_doc["preview_filename"]
+    )
+
+    target_picture = os.path.join(
+        base_root, username, "pictures", target_folder, photo_doc["saved_filename"]
+    )
+    target_preview = os.path.join(
+        base_root, username, "previews", target_folder, photo_doc["preview_filename"]
+    )
+
+    os.makedirs(os.path.dirname(target_picture), exist_ok=True)
+    os.makedirs(os.path.dirname(target_preview), exist_ok=True)
+
+    if os.path.exists(source_picture):
+        shutil.move(source_picture, target_picture)
+    if os.path.exists(source_preview):
+        shutil.move(source_preview, target_preview)
 
 
 # === Роути ===
@@ -380,7 +425,7 @@ def download_preview(username, folder, orig_filename):
 @jwt_required()
 def delete_photo(folder, orig_filename):
     username = get_jwt_identity()
-    photo = db.photos.find_one({"username": username, "folder": folder, "orig_filename": orig_filename})
+    photo = db.photos.find_one(_build_photo_query(username, folder, orig_filename))
     if not photo:
         return jsonify({"error": "Photo not found."}), 404
 
@@ -397,6 +442,164 @@ def delete_photo(folder, orig_filename):
     _remove_photo_from_analysis(username, folder, build_photo_id(photo))
 
     return jsonify({"status": "deleted"}), 200
+
+
+@app.route("/photos/bulk-delete", methods=["POST"])
+@jwt_required()
+def bulk_delete_photos():
+    username = get_jwt_identity()
+    payload = request.get_json(silent=True) or {}
+    photos = payload.get("photos") or []
+
+    if not isinstance(photos, list) or not photos:
+        return jsonify({"error": "No photos provided."}), 400
+
+    results = []
+    deleted = 0
+
+    for item in photos:
+        folder = item.get("folder") if isinstance(item, dict) else None
+        filename = item.get("filename") if isinstance(item, dict) else None
+        if not folder or not filename:
+            results.append({"folder": folder, "filename": filename, "status": "invalid"})
+            continue
+
+        photo = db.photos.find_one(_build_photo_query(username, folder, filename))
+        if not photo:
+            results.append({"folder": folder, "filename": filename, "status": "not_found"})
+            continue
+
+        _remove_photo_files(username, folder, photo)
+        db.photos.delete_one({"_id": photo["_id"]})
+        _remove_photo_from_analysis(username, folder, build_photo_id(photo))
+        deleted += 1
+        results.append({"folder": folder, "filename": filename, "status": "deleted"})
+
+    if deleted:
+        db.logs.insert_one(
+            {
+                "action": "bulk_delete_photos",
+                "email": username,
+                "count": deleted,
+                "timestamp": datetime.utcnow(),
+                "status": "success",
+            }
+        )
+
+    return jsonify({"deleted": deleted, "results": results}), 200
+
+
+@app.route("/photos/move", methods=["POST"])
+@jwt_required()
+def move_photos():
+    username = get_jwt_identity()
+    payload = request.get_json(silent=True) or {}
+    target_folder = payload.get("target_folder")
+    photos = payload.get("photos") or []
+
+    if not target_folder:
+        return jsonify({"error": "Target folder is required."}), 400
+    if not isinstance(photos, list) or not photos:
+        return jsonify({"error": "No photos provided."}), 400
+
+    base_root = app.config["UPLOAD_ROOT"]
+    results = []
+    moved = 0
+
+    for item in photos:
+        source_folder = item.get("folder") if isinstance(item, dict) else None
+        filename = item.get("filename") if isinstance(item, dict) else None
+
+        if not source_folder or not filename:
+            results.append(
+                {"folder": source_folder, "filename": filename, "status": "invalid"}
+            )
+            continue
+
+        if source_folder == target_folder:
+            results.append(
+                {"folder": source_folder, "filename": filename, "status": "same_folder"}
+            )
+            continue
+
+        photo = db.photos.find_one(_build_photo_query(username, source_folder, filename))
+        if not photo:
+            results.append(
+                {"folder": source_folder, "filename": filename, "status": "not_found"}
+            )
+            continue
+
+        _move_photo_files(base_root, username, source_folder, target_folder, photo)
+        db.photos.update_one(
+            {"_id": photo["_id"]},
+            {"$set": {"folder": target_folder}},
+        )
+
+        _remove_photo_from_analysis(username, source_folder, build_photo_id(photo))
+        moved += 1
+        results.append(
+            {
+                "folder": source_folder,
+                "filename": filename,
+                "status": "moved",
+                "target_folder": target_folder,
+            }
+        )
+
+    if moved:
+        db.logs.insert_one(
+            {
+                "action": "move_photos",
+                "email": username,
+                "count": moved,
+                "target_folder": target_folder,
+                "timestamp": datetime.utcnow(),
+                "status": "success",
+            }
+        )
+
+    return jsonify({"moved": moved, "results": results}), 200
+
+
+@app.route("/download/bulk", methods=["POST"])
+@jwt_required()
+def bulk_download():
+    username = get_jwt_identity()
+    payload = request.get_json(silent=True) or {}
+    photos = payload.get("photos") or []
+
+    if not isinstance(photos, list) or not photos:
+        return jsonify({"error": "No photos provided."}), 400
+
+    base_root = app.config["UPLOAD_ROOT"]
+    files_to_zip = []
+    for item in photos:
+        folder = item.get("folder") if isinstance(item, dict) else None
+        filename = item.get("filename") if isinstance(item, dict) else None
+        if not folder or not filename:
+            continue
+        photo = db.photos.find_one(_build_photo_query(username, folder, filename))
+        if not photo:
+            continue
+        file_path = os.path.join(
+            base_root, username, "pictures", folder, photo["saved_filename"]
+        )
+        if not os.path.exists(file_path):
+            continue
+        archive_name = os.path.join(folder, photo["orig_filename"])
+        files_to_zip.append((file_path, archive_name))
+
+    if not files_to_zip:
+        return jsonify({"error": "No files available for download."}), 404
+
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zip_buffer:
+        for file_path, archive_name in files_to_zip:
+            zip_buffer.write(file_path, arcname=archive_name)
+
+    buffer.seek(0)
+    download_name = f"photos-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}.zip"
+    return send_file(buffer, as_attachment=True, download_name=download_name, mimetype="application/zip")
 
 
 @app.route("/folders/<folder>", methods=["DELETE"])
