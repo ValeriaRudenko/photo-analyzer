@@ -13,17 +13,19 @@ const PaginationControls: FC<PaginationControlsProps> = ({
   onPageChange,
   disabled = false
 }) => {
-  const canGoPrev = currentPage > 1;
-  const canGoNext = currentPage < totalPages;
+  const safeTotalPages = Math.max(1, totalPages);
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), safeTotalPages);
+  const canGoPrev = safeCurrentPage > 1;
+  const canGoNext = safeCurrentPage < safeTotalPages;
 
   const handlePrev = () => {
     if (disabled || !canGoPrev) return;
-    onPageChange(currentPage - 1);
+    onPageChange(safeCurrentPage - 1);
   };
 
   const handleNext = () => {
     if (disabled || !canGoNext) return;
-    onPageChange(currentPage + 1);
+    onPageChange(safeCurrentPage + 1);
   };
 
   return (
@@ -42,20 +44,20 @@ const PaginationControls: FC<PaginationControlsProps> = ({
       </button>
       <div className="flex items-center gap-2 text-sm">
         <span className="rounded-full bg-white/10 px-3 py-1 text-xs uppercase tracking-wide text-white/70">
-          Page {currentPage} of {totalPages}
+          Page {safeCurrentPage} of {safeTotalPages}
         </span>
         <label className="flex items-center gap-2 text-xs uppercase tracking-wide text-white/60">
           Go to
           <input
             type="number"
             min={1}
-            max={totalPages}
-            value={currentPage}
+            max={safeTotalPages}
+            value={safeCurrentPage}
             onChange={(event) => {
               const value = Number(event.target.value);
               if (Number.isNaN(value)) return;
-              const nextPage = Math.min(Math.max(1, value), totalPages);
-              if (nextPage !== currentPage) {
+              const nextPage = Math.min(Math.max(1, value), safeTotalPages);
+              if (nextPage !== safeCurrentPage) {
                 onPageChange(nextPage);
               }
             }}

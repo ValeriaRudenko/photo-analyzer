@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import AppHeader from '../components/AppHeader';
 import FolderSidebar from '../components/FolderSidebar';
@@ -64,6 +65,7 @@ const GalleryPage = () => {
   const [isBulkDownloading, setIsBulkDownloading] = useState(false);
   const [isMovingPhotos, setIsMovingPhotos] = useState(false);
   const [seriesPage, setSeriesPage] = useState(1);
+  const [isAnalysisDeleting, setIsAnalysisDeleting] = useState(false);
 
   const folderNames = useMemo(() => folders.map((folder) => folder.name), [folders]);
 
@@ -75,9 +77,22 @@ const GalleryPage = () => {
     }, {});
   }, [qualityData]);
 
+  const buildIdentifierKey = useCallback(
+    (identifier: PhotoIdentifier) => `${identifier.folder}|${identifier.filename}`,
+    []
+  );
+
+  const getPhotoById = useCallback(
+    (imageId: string) => analysisPhotoMap[imageId] ?? photos.find((photo) => photo.id === imageId),
+    [analysisPhotoMap, photos]
+  );
+
   const selectedPhotos = useMemo(
-    () => photos.filter((photo) => selectedPhotoIds.has(photo.id)),
-    [photos, selectedPhotoIds]
+    () =>
+      Array.from(selectedPhotoIds)
+        .map((id) => getPhotoById(id))
+        .filter((photo): photo is Photo => Boolean(photo)),
+    [getPhotoById, selectedPhotoIds]
   );
 
   const hasSelection = selectedPhotoIds.size > 0;
@@ -110,21 +125,52 @@ const GalleryPage = () => {
     });
   }, []);
 
+  const toggleSelectImageId = useCallback(
+    (imageId: string) => {
+      const photo = getPhotoById(imageId);
+      if (!photo) return;
+      toggleSelectPhoto(photo);
+    },
+    [getPhotoById, toggleSelectPhoto]
+  );
+
+  const selectImageIds = useCallback(
+    (imageIds: string[]) => {
+      const photosToSelect = imageIds
+        .map((id) => getPhotoById(id))
+        .filter((photo): photo is Photo => Boolean(photo));
+
+      if (!photosToSelect.length) return;
+
+      setSelectedPhotoIds((current) => {
+        const updated = new Set(current);
+        photosToSelect.forEach((photo) => updated.add(photo.id));
+        return updated;
+      });
+    },
+    [getPhotoById]
+  );
+
   useEffect(() => {
     setSelectedPhotoIds((current) => {
       const updated = new Set<string>();
-      photos.forEach((photo) => {
-        if (current.has(photo.id)) {
-          updated.add(photo.id);
+      current.forEach((id) => {
+        if (analysisPhotoMap[id] || photos.some((photo) => photo.id === id)) {
+          updated.add(id);
         }
       });
       return updated;
     });
-  }, [photos]);
+  }, [analysisPhotoMap, photos]);
 
-  const buildIdentifierKey = useCallback(
-    (identifier: PhotoIdentifier) => `${identifier.folder}|${identifier.filename}`,
-    []
+  const buildIdentifierFromImageId = useCallback(
+    (imageId: string): { key: string; identifier: PhotoIdentifier } | null => {
+      const photo = getPhotoById(imageId);
+      if (!photo) return null;
+      const identifier = { folder: photo.folder, filename: photo.filename };
+      return { key: buildIdentifierKey(identifier), identifier };
+    },
+    [buildIdentifierKey, getPhotoById]
   );
 
   const computeQualityScore = useCallback((metrics: QualityMetrics) => {
@@ -251,6 +297,16 @@ const GalleryPage = () => {
   useEffect(() => {
     updateAnalysisPhotoMap(photos);
   }, [photos, updateAnalysisPhotoMap]);
+
+  useEffect(() => {
+    if (!hashAnalysis?.series?.length) {
+      setSeriesPage(1);
+      return;
+    }
+
+    const maxSeriesPage = Math.max(1, Math.ceil(hashAnalysis.series.length / SERIES_PER_PAGE));
+    setSeriesPage((current) => Math.min(Math.max(1, current), maxSeriesPage));
+  }, [hashAnalysis?.series?.length]);
 
   const handleFolderChange = useCallback(
     (folder?: string) => {
@@ -413,6 +469,38 @@ const GalleryPage = () => {
     []
   );
 
+  const removeDeletedFromState = useCallback(
+    (deletedIds: Set<string>, deletedKeys: Set<string>) => {
+      if (!deletedIds.size && !deletedKeys.size) return;
+
+      setPhotos((current) => current.filter((photo) => !deletedKeys.has(buildIdentifierKey(photo))));
+      setAnalysisPhotoMap((current) => {
+        const updated = { ...current };
+        deletedIds.forEach((id) => {
+          delete updated[id];
+        });
+        return updated;
+      });
+      setSelectedPhotoIds((current) => {
+        const updated = new Set(current);
+        deletedIds.forEach((id) => updated.delete(id));
+        return updated;
+      });
+      setHashAnalysis((current) => {
+        if (!current) return current;
+        const updatedSeries = current.series
+          .map((series) => ({
+            ...series,
+            imageIds: series.imageIds.filter((id) => !deletedIds.has(id))
+          }))
+          .filter((series) => series.imageIds.length > 0);
+        const updatedSingles = current.singles.filter((id) => !deletedIds.has(id));
+        return { ...current, series: updatedSeries, singles: updatedSingles };
+      });
+    },
+    [buildIdentifierKey]
+  );
+
   const handleDeleteSelected = useCallback(async () => {
     if (!selectedPhotos.length) return;
     const confirmed = window.confirm(
@@ -429,18 +517,16 @@ const GalleryPage = () => {
           .map((item) => buildIdentifierKey({ folder: item.folder ?? '', filename: item.filename ?? '' }))
       );
 
-      if (deletedKeys.size) {
-        setPhotos((current) => current.filter((photo) => !deletedKeys.has(buildIdentifierKey(photo))));
-        setAnalysisPhotoMap((current) => {
-          const updated = { ...current };
-          Object.values(updated).forEach((photo) => {
-            if (deletedKeys.has(buildIdentifierKey(photo))) {
-              delete updated[photo.id];
-            }
-          });
-          return updated;
-        });
+      const deletedIds = new Set(
+        selectedPhotos.filter((photo) => deletedKeys.has(buildIdentifierKey(photo))).map((photo) => photo.id)
+      );
+
+      if (deletedKeys.size && deletedIds.size) {
+        removeDeletedFromState(deletedIds, deletedKeys);
         showToast('Selected photos deleted.', 'success');
+        void loadFolders();
+      } else if (deletedKeys.size) {
+        showToast('No selected photos were deleted.', 'info');
       } else {
         showToast('No selected photos were deleted.', 'info');
       }
@@ -456,9 +542,9 @@ const GalleryPage = () => {
     clearSelection,
     deletePhotosBulk,
     identifiersFromPhotos,
+    loadFolders,
+    removeDeletedFromState,
     selectedPhotos,
-    setAnalysisPhotoMap,
-    setPhotos,
     showToast
   ]);
 
@@ -582,11 +668,6 @@ const GalleryPage = () => {
     }
   }, [selectedFolder, loadAnalysisPhotoMetadata, loadQualityMetrics, showToast]);
 
-  const getPhotoById = useCallback(
-    (imageId: string) => analysisPhotoMap[imageId] ?? photos.find((photo) => photo.id === imageId),
-    [analysisPhotoMap, photos]
-  );
-
   const handleViewPhoto = useCallback((photo: Photo) => {
     setPreviewPhoto(photo);
     setPreviewUrl(getDownloadUrl(photo));
@@ -602,12 +683,17 @@ const GalleryPage = () => {
     [getPhotoById]
   );
 
-  const renderThumbnails = (imageIds: string[], bestId?: string) => (
+  const renderThumbnails = (
+    imageIds: string[],
+    bestId?: string,
+    options?: { disableActions?: boolean; showSelection?: boolean }
+  ) => (
     <div className="flex flex-wrap gap-3">
       {imageIds.map((imageId) => {
         const photo = getPhotoById(imageId);
         const metrics = qualityMetricsMap[imageId];
         const isBestShot = Boolean(bestId && bestId === imageId && metrics);
+        const isSelected = selectedPhotoIds.has(imageId);
         if (!photo) {
           return (
             <div key={imageId} className="relative">
@@ -635,12 +721,33 @@ const GalleryPage = () => {
               title={photo.filename}
               className={`h-20 w-20 rounded-xl object-cover shadow-md transition hover:scale-[1.02] ${
                 isBestShot ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-black/40' : ''
+              } ${
+                isSelected ? 'outline outline-2 outline-emerald-300/80 outline-offset-2' : ''
               }`}
             />
             {isBestShot ? (
               <span className="absolute left-1 top-1 rounded-full bg-emerald-500/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-50 shadow">
                 Best shot
               </span>
+            ) : null}
+            {options?.showSelection !== false ? (
+              <button
+                type="button"
+                disabled={options?.disableActions}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  toggleSelectImageId(imageId);
+                }}
+                className={`absolute right-1 top-1 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-white/20 text-[10px] font-semibold transition ${
+                  isSelected
+                    ? 'bg-emerald-500/80 text-white shadow'
+                    : 'bg-black/50 text-white/70 hover:bg-black/70'
+                } ${options?.disableActions ? 'cursor-not-allowed opacity-50' : ''}`}
+                aria-pressed={isSelected}
+                aria-label={isSelected ? 'Deselect photo' : 'Select photo'}
+              >
+                {isSelected ? '✓' : ''}
+              </button>
             ) : null}
             {metrics ? (
               <div className="absolute inset-x-1 bottom-1 rounded-lg bg-black/60 px-1 py-0.5 text-[10px] text-white/80 backdrop-blur">
@@ -653,6 +760,68 @@ const GalleryPage = () => {
         );
       })}
     </div>
+  );
+
+  const handleDeleteImageIds = useCallback(
+    async (imageIds: string[], contextLabel: string) => {
+      if (!imageIds.length) return;
+
+      const lookup = imageIds
+        .map((id) => ({ id, mapped: buildIdentifierFromImageId(id) }))
+        .filter((item): item is { id: string; mapped: { key: string; identifier: PhotoIdentifier } } => Boolean(item.mapped));
+
+      if (!lookup.length) {
+        showToast('Unable to delete because photo metadata is missing.', 'error');
+        return;
+      }
+
+      const confirmed = window.confirm(
+        `Delete ${lookup.length.toLocaleString()} photo${lookup.length > 1 ? 's' : ''} from ${contextLabel}? This cannot be undone.`
+      );
+
+      if (!confirmed) return;
+
+      setIsAnalysisDeleting(true);
+      try {
+        const response = await deletePhotosBulk(lookup.map((item) => item.mapped.identifier));
+        const deletedKeys = new Set(
+          response.results
+            .filter((item) => item.status === 'deleted' && item.folder && item.filename)
+            .map((item) => buildIdentifierKey({ folder: item.folder!, filename: item.filename! }))
+        );
+
+        if (!deletedKeys.size) {
+          showToast('No photos were deleted.', 'info');
+          return;
+        }
+
+        const deletedIds = new Set(lookup.filter((item) => deletedKeys.has(item.mapped.key)).map((item) => item.id));
+
+        if (!deletedIds.size) {
+          showToast('No photos were deleted.', 'info');
+          return;
+        }
+
+        removeDeletedFromState(deletedIds, deletedKeys);
+        showToast(
+          `Deleted ${deletedIds.size.toLocaleString()} photo${deletedIds.size > 1 ? 's' : ''} from ${contextLabel}.`,
+          'success'
+        );
+        void loadFolders();
+      } catch (error) {
+        console.error(error);
+        showToast('Failed to delete photos. Please try again.', 'error');
+      } finally {
+        setIsAnalysisDeleting(false);
+      }
+    },
+    [
+      buildIdentifierFromImageId,
+      buildIdentifierKey,
+      loadFolders,
+      removeDeletedFromState,
+      showToast
+    ]
   );
 
   const renderAnalysisContent = () => {
@@ -704,12 +873,78 @@ const GalleryPage = () => {
           ) : qualityLoading ? (
             <span>Analyzing photo quality...</span>
           ) : hasQuality ? (
-            <span>
-              Series are sorted by sharpness, blur, and exposure. Latest update {qualityUpdatedAt ?? 'recently'}.
+            <span className="flex flex-col gap-1">
+              <span>
+                Series are sorted by sharpness, blur, and exposure. Latest update {qualityUpdatedAt ?? 'recently'}.
+              </span>
+              <span className="text-white/60">
+                Best shots favor high sharpness, lower blur, balanced exposure, and brightness near 140;
+                faces with open eyes boost the score while closed eyes reduce it.
+              </span>
             </span>
           ) : (
             <span>Run quality analysis to rank photos and highlight the best shot in each series.</span>
           )}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-white/10 px-3 py-1 text-[11px] uppercase tracking-wide text-white/70">
+              Selected {selectedPhotos.length.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const allAnalysisImageIds = [
+                  ...hashAnalysis.series.flatMap((series) => series.imageIds),
+                  ...hashAnalysis.singles
+                ];
+                selectImageIds(allAnalysisImageIds);
+              }}
+              disabled={!hashAnalysis.series.length && !hashAnalysis.singles.length}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                !hashAnalysis.series.length && !hashAnalysis.singles.length
+                  ? 'cursor-not-allowed bg-white/5 text-white/40'
+                  : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              Select all analysis photos
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleDownloadSelected}
+              disabled={!hasSelection || isBulkDownloading}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                !hasSelection || isBulkDownloading
+                  ? 'cursor-not-allowed bg-white/5 text-white/40'
+                  : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              {isBulkDownloading ? 'Preparing…' : 'Download selected'}
+            </button>
+            <button
+              onClick={handleDeleteSelected}
+              disabled={!hasSelection || isBulkDeleting}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                !hasSelection || isBulkDeleting
+                  ? 'cursor-not-allowed bg-white/5 text-white/40'
+                  : 'bg-red-500/80 text-white hover:bg-red-500'
+              }`}
+            >
+              {isBulkDeleting ? 'Deleting…' : 'Delete selected'}
+            </button>
+            <button
+              onClick={clearSelection}
+              disabled={!hasSelection}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                !hasSelection
+                  ? 'cursor-not-allowed bg-white/5 text-white/40'
+                  : 'border border-white/10 bg-white/5 text-white hover:bg-white/10'
+              }`}
+            >
+              Clear selection
+            </button>
+          </div>
         </div>
         {hasSeries ? (
           <div className="flex flex-col gap-3">
@@ -775,11 +1010,41 @@ const GalleryPage = () => {
                       <span className="text-xs text-white/60">Run quality analysis to pick the best shot.</span>
                     )}
                   </div>
-                  <span className="text-sm text-white/70">{series.imageIds.length} similar photos</span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="text-sm text-white/70">{series.imageIds.length} similar photos</span>
+                    <button
+                      type="button"
+                      onClick={() => selectImageIds(series.imageIds)}
+                      disabled={isAnalysisDeleting}
+                      className={`flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                        isAnalysisDeleting
+                          ? 'cursor-not-allowed bg-white/10 text-white/40'
+                          : 'bg-white/10 text-white hover:bg-white/20'
+                      }`}
+                    >
+                      Select series
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteImageIds(series.imageIds, `Series #${seriesNumber}`)}
+                      disabled={isAnalysisDeleting}
+                      className={`flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                        isAnalysisDeleting
+                          ? 'cursor-not-allowed bg-white/10 text-white/40'
+                          : 'bg-red-500/80 text-white hover:bg-red-500'
+                      }`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete series
+                    </button>
+                  </div>
                 </div>
-                <div className="mt-4">{renderThumbnails(orderedIds, topCandidateId)}</div>
-              </div>
-            );
+                  <div className="mt-4">
+                  {renderThumbnails(orderedIds, topCandidateId, {
+                    disableActions: isAnalysisDeleting
+                  })}
+                  </div>
+                </div>
+              );
             })}
             {showSeriesPagination ? (
               <div className="flex justify-end">
@@ -796,8 +1061,40 @@ const GalleryPage = () => {
         )}
         {hashAnalysis.singles.length ? (
           <div>
-            <p className="font-medium text-white">Single photos (no similar images found)</p>
-            <div className="mt-4">{renderThumbnails(hashAnalysis.singles)}</div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="font-medium text-white">Single photos (no similar images found)</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => selectImageIds(hashAnalysis.singles)}
+                  disabled={isAnalysisDeleting}
+                  className={`flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                    isAnalysisDeleting
+                      ? 'cursor-not-allowed bg-white/10 text-white/40'
+                      : 'bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  Select singles
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteImageIds(hashAnalysis.singles, 'single photos')}
+                  disabled={isAnalysisDeleting}
+                  className={`flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                    isAnalysisDeleting
+                      ? 'cursor-not-allowed bg-white/10 text-white/40'
+                      : 'bg-red-500/80 text-white hover:bg-red-500'
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete all singles
+                </button>
+              </div>
+            </div>
+            <div className="mt-4">
+              {renderThumbnails(hashAnalysis.singles, undefined, {
+                disableActions: isAnalysisDeleting
+              })}
+            </div>
           </div>
         ) : null}
       </div>
