@@ -44,6 +44,7 @@ export interface PaginatedPhotos {
   items: Photo[];
   page: number;
   total: number;
+  totalPages?: number;
   nextPage?: number;
 }
 

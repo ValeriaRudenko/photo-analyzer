@@ -167,6 +167,7 @@ export const fetchPhotos = async ({
     items,
     page: data.page,
     total: data.total,
+    totalPages: data.pages,
     nextPage
   };
 };

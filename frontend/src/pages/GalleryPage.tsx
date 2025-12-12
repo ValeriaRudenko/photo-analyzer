@@ -5,6 +5,7 @@ import FolderSidebar from '../components/FolderSidebar';
 import GalleryGrid from '../components/GalleryGrid';
 import PhotoPreviewModal from '../components/PhotoPreviewModal';
 import UploadModal from '../components/UploadModal';
+import PaginationControls from '../components/PaginationControls';
 import { useToast } from '../context/ToastContext';
 import {
   deleteFolder,
@@ -31,6 +32,7 @@ import type {
 } from '../types';
 
 const FOLDER_STORAGE_KEY = 'photo-analyzer-active-folder';
+const SERIES_PER_PAGE = 3;
 
 const GalleryPage = () => {
   const { showToast } = useToast();
@@ -40,9 +42,9 @@ const GalleryPage = () => {
     if (typeof window === 'undefined') return undefined;
     return localStorage.getItem(FOLDER_STORAGE_KEY) ?? undefined;
   });
-  const [nextPage, setNextPage] = useState<number | undefined>();
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState<Photo | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -61,6 +63,7 @@ const GalleryPage = () => {
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
   const [isBulkDownloading, setIsBulkDownloading] = useState(false);
   const [isMovingPhotos, setIsMovingPhotos] = useState(false);
+  const [seriesPage, setSeriesPage] = useState(1);
 
   const folderNames = useMemo(() => folders.map((folder) => folder.name), [folders]);
 
@@ -78,6 +81,7 @@ const GalleryPage = () => {
   );
 
   const hasSelection = selectedPhotoIds.size > 0;
+  const showPagination = totalPages > 1 && photos.length > 0;
 
   const updateAnalysisPhotoMap = useCallback((items: Photo[]) => {
     if (!items.length) return;
@@ -208,30 +212,32 @@ const GalleryPage = () => {
   }, [showToast]);
 
   const loadPhotos = useCallback(
-    async (options?: { page?: number; append?: boolean; folder?: string }) => {
-      const { page, append, folder } = options ?? {};
+    async (options?: { page?: number; folder?: string }) => {
+      const { page, folder } = options ?? {};
       const folderToUse = folder ?? selectedFolder;
       const pageToUse = page ?? 1;
-      if (append) {
-        setIsLoadingMore(true);
-      } else {
-        setIsLoading(true);
-      }
+      setIsLoading(true);
       try {
         const data = await fetchPhotos({ folder: folderToUse, page: pageToUse, limit: 20 });
-        setPhotos((current) => (append ? [...current, ...data.items] : data.items));
-        setNextPage(data.nextPage);
+        setPhotos(data.items);
+        setCurrentPage(data.page);
+        const computedTotalPages = data.totalPages ?? Math.max(1, Math.ceil(data.total / 20));
+        setTotalPages(computedTotalPages);
       } catch (error) {
         showToast('Unable to load photos.', 'error');
       } finally {
-        if (append) {
-          setIsLoadingMore(false);
-        } else {
-          setIsLoading(false);
-        }
+        setIsLoading(false);
       }
     },
     [selectedFolder, showToast]
+  );
+
+  const handlePageChange = useCallback(
+    (page: number) => {
+      clearSelection();
+      void loadPhotos({ folder: selectedFolder, page });
+    },
+    [clearSelection, loadPhotos, selectedFolder]
   );
 
   useEffect(() => {
@@ -249,7 +255,8 @@ const GalleryPage = () => {
   const handleFolderChange = useCallback(
     (folder?: string) => {
       setSelectedFolder(folder);
-      setNextPage(undefined);
+      setCurrentPage(1);
+      setTotalPages(1);
       clearSelection();
       if (typeof window !== 'undefined') {
         if (folder) {
@@ -328,6 +335,7 @@ const GalleryPage = () => {
     setAnalysisError(null);
     setQualityData(null);
     setQualityError(null);
+    setSeriesPage(1);
     if (!selectedFolder) {
       setIsFetchingAnalysis(false);
       setIsFetchingQuality(false);
@@ -338,10 +346,11 @@ const GalleryPage = () => {
   }, [selectedFolder, fetchExistingAnalysis, loadQualityMetrics]);
 
   const handleRefresh = useCallback(() => {
-    setNextPage(undefined);
+    setCurrentPage(1);
+    setTotalPages(1);
     clearSelection();
     void loadFolders();
-    void loadPhotos({ append: false, folder: selectedFolder, page: 1 });
+    void loadPhotos({ folder: selectedFolder, page: 1 });
     if (selectedFolder) {
       void fetchExistingAnalysis(selectedFolder);
       void loadQualityMetrics(selectedFolder);
@@ -670,6 +679,17 @@ const GalleryPage = () => {
     }
 
     const hasSeries = hashAnalysis.series.length > 0;
+    const totalSeriesPages = Math.max(1, Math.ceil(hashAnalysis.series.length / SERIES_PER_PAGE));
+    const seriesPageClamped = Math.min(seriesPage, totalSeriesPages);
+    const paginatedSeries = hashAnalysis.series.slice(
+      (seriesPageClamped - 1) * SERIES_PER_PAGE,
+      seriesPageClamped * SERIES_PER_PAGE
+    );
+    const showSeriesPagination = hasSeries && totalSeriesPages > 1;
+    const handleSeriesPageChange = (page: number) => {
+      setSeriesPage(Math.min(Math.max(1, page), totalSeriesPages));
+    };
+
     const qualityLoading = isQualityAnalyzing || isFetchingQuality;
     const hasQuality = Boolean(qualityData?.items.length);
     const qualityUpdatedAt = qualityData?.updatedAt
@@ -692,11 +712,29 @@ const GalleryPage = () => {
           )}
         </div>
         {hasSeries ? (
-          hashAnalysis.series.map((series, index) => {
-            const { orderedIds, best } = rankImagesByQuality(series.imageIds);
-            const topCandidateId = best?.id;
-            const topCandidate = topCandidateId ? getPhotoById(topCandidateId) : undefined;
-            const topMetrics = best?.metrics;
+          <div className="flex flex-col gap-3">
+            {showSeriesPagination ? (
+              <div className="flex items-center justify-between">
+                <span className="text-xs uppercase tracking-wide text-white/60">
+                  Showing series {(
+                    (seriesPageClamped - 1) * SERIES_PER_PAGE + 1
+                  ).toLocaleString()}–{Math.min(
+                    seriesPageClamped * SERIES_PER_PAGE,
+                    hashAnalysis.series.length
+                  ).toLocaleString()} of {hashAnalysis.series.length.toLocaleString()}
+                </span>
+                <PaginationControls
+                  currentPage={seriesPageClamped}
+                  totalPages={totalSeriesPages}
+                  onPageChange={handleSeriesPageChange}
+                />
+              </div>
+            ) : null}
+            {paginatedSeries.map((series, index) => {
+              const { orderedIds, best } = rankImagesByQuality(series.imageIds);
+              const topCandidateId = best?.id;
+              const topCandidate = topCandidateId ? getPhotoById(topCandidateId) : undefined;
+              const topMetrics = best?.metrics;
 
             const facesLabel = (() => {
               if (!topMetrics) return null;
@@ -718,11 +756,13 @@ const GalleryPage = () => {
               return `Faces: ${facesCount}`;
             })();
 
+            const seriesNumber = (seriesPageClamped - 1) * SERIES_PER_PAGE + index + 1;
+
             return (
               <div key={series.seriesId} className="rounded-xl border border-white/10 bg-white/5 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-white">
                   <div className="flex flex-col gap-1">
-                    <span className="font-medium">Series #{index + 1}</span>
+                    <span className="font-medium">Series #{seriesNumber}</span>
                     {topMetrics ? (
                       <span className="text-xs text-emerald-200">
                         Best shot: {topCandidate?.filename ?? topCandidateId} · Sharpness{' '}
@@ -740,7 +780,17 @@ const GalleryPage = () => {
                 <div className="mt-4">{renderThumbnails(orderedIds, topCandidateId)}</div>
               </div>
             );
-          })
+            })}
+            {showSeriesPagination ? (
+              <div className="flex justify-end">
+                <PaginationControls
+                  currentPage={seriesPageClamped}
+                  totalPages={totalSeriesPages}
+                  onPageChange={handleSeriesPageChange}
+                />
+              </div>
+            ) : null}
+          </div>
         ) : (
           <p>No similar photo series were detected for this album.</p>
         )}
@@ -778,7 +828,8 @@ const GalleryPage = () => {
       setHashAnalysis(null);
       setQualityData(null);
       setAnalysisPhotoMap({});
-      setNextPage(undefined);
+      setCurrentPage(1);
+      setTotalPages(1);
       void loadFolders();
     } catch (error) {
       console.error(error);
@@ -929,6 +980,16 @@ const GalleryPage = () => {
               <div className="flex min-h-[300px] items-center justify-center text-white/70">Loading photos...</div>
             ) : photos.length ? (
               <>
+                {showPagination ? (
+                  <div className="flex items-center justify-between gap-4">
+                    <PaginationControls
+                      currentPage={currentPage}
+                      totalPages={totalPages}
+                      onPageChange={handlePageChange}
+                      disabled={isLoading}
+                    />
+                  </div>
+                ) : null}
                 <GalleryGrid
                   photos={photos}
                   onView={handleViewPhoto}
@@ -939,14 +1000,15 @@ const GalleryPage = () => {
                   selectedIds={selectedPhotoIds}
                   onToggleSelect={toggleSelectPhoto}
                 />
-                {nextPage ? (
-                  <button
-                    onClick={() => loadPhotos({ page: nextPage, append: true })}
-                    className="mt-6 self-center rounded-2xl bg-white/10 px-5 py-2 text-sm text-white transition hover:bg-white/20"
-                    disabled={isLoadingMore}
-                  >
-                    {isLoadingMore ? 'Loading...' : 'Load more'}
-                  </button>
+                {showPagination ? (
+                  <div className="mt-6 flex justify-center">
+                    <PaginationControls
+                      currentPage={currentPage}
+                      totalPages={totalPages}
+                      onPageChange={handlePageChange}
+                      disabled={isLoading}
+                    />
+                  </div>
                 ) : null}
               </>
             ) : (
