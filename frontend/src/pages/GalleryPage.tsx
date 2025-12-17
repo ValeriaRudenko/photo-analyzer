@@ -709,11 +709,18 @@ const GalleryPage = () => {
           );
         }
         return (
-          <button
+          <div
             key={imageId}
-            type="button"
             onClick={() => handleViewImageId(imageId)}
+            role="button"
+            tabIndex={0}
             className="relative block bg-transparent p-0 text-left focus:outline-none focus:ring-2 focus:ring-emerald-400/70 focus:ring-offset-2 focus:ring-offset-black/60"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                handleViewImageId(imageId);
+              }
+            }}
           >
             <img
               src={getPreviewUrl(photo)}
@@ -756,7 +763,7 @@ const GalleryPage = () => {
                 {metrics.brightness !== null ? Math.round(metrics.brightness) : '–'}
               </div>
             ) : null}
-          </button>
+          </div>
         );
       })}
     </div>

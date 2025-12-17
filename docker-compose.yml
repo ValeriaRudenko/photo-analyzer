@@ -41,3 +41,17 @@ services:
       - "5003:5000"
     environment:
       MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: frontend
+    ports:
+      - "5173:5173"
+    environment:
+      # Point the in-browser API calls to the host-exposed ports
+      VITE_AUTH_API_URL: http://localhost:5003
+      VITE_UPLOADER_API_URL: http://localhost:5000
+    depends_on:
+      - auth
+      - uploader

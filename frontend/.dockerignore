@@ -1,0 +1,9 @@
+node_modules
+npm-debug.log
+yarn.lock
+*.log
+dist
+.vite
+coverage
+.DS_Store
+.git
