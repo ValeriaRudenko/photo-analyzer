@@ -3,6 +3,7 @@ import axios, { AxiosError } from 'axios';
 const TOKEN_KEY = 'photo-analyzer-token';
 const AUTH_BASE_URL = import.meta.env.VITE_AUTH_API_URL ?? 'http://localhost:5003';
 const UPLOADER_BASE_URL = import.meta.env.VITE_UPLOADER_API_URL ?? 'http://localhost:5000';
+const ANALYZER_BASE_URL = import.meta.env.VITE_ANALYZER_API_URL ?? 'http://localhost:5001';
 
 type UnauthorizedHandler = () => void;
 
@@ -53,6 +54,12 @@ export const uploaderClient = withInterceptors(
   })
 );
 
+export const analyzerClient = withInterceptors(
+  axios.create({
+    baseURL: ANALYZER_BASE_URL
+  })
+);
+
 export const setUnauthorizedHandler = (handler: UnauthorizedHandler) => {
   unauthorizedHandler = handler;
 };
@@ -71,3 +78,4 @@ export const getStoredToken = (): string | null => getToken();
 
 export const getAuthBaseUrl = () => AUTH_BASE_URL;
 export const getUploaderBaseUrl = () => UPLOADER_BASE_URL;
+export const getAnalyzerBaseUrl = () => ANALYZER_BASE_URL;

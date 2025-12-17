@@ -35,6 +35,23 @@ services:
     environment:
       # на всяк випадок явно передаємо шлях
       UPLOAD_ROOT: /app/public/media
+      MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
+
+  analyzer:
+    build:
+      context: ./backend/uploader
+    container_name: analyzer
+    ports:
+      - "5001:5000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    volumes:
+      - ./backend/uploader:/app
+    environment:
+      UPLOAD_ROOT: /app/public/media
+      MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
+      PORT: 5000
   auth:
     build: ./backend/auth
     ports:
@@ -52,6 +69,8 @@ services:
       # Point the in-browser API calls to the host-exposed ports
       VITE_AUTH_API_URL: http://localhost:5003
       VITE_UPLOADER_API_URL: http://localhost:5000
+      VITE_ANALYZER_API_URL: http://localhost:5001
     depends_on:
       - auth
       - uploader
+      - analyzer

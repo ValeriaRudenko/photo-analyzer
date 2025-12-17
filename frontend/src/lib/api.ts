@@ -1,5 +1,10 @@
 import type { AxiosRequestConfig } from 'axios';
-import { authClient, uploaderClient, getUploaderBaseUrl } from './httpClient';
+import {
+  analyzerClient,
+  authClient,
+  getUploaderBaseUrl,
+  uploaderClient
+} from './httpClient';
 import type {
   Folder,
   PaginatedPhotos,
@@ -207,11 +212,11 @@ export const startDhashAnalysis = async (albumId: string, options?: AnalyzeAlbum
   if (typeof options?.maxImages === 'number')
     payload.max_images = options.maxImages;
 
-  await uploaderClient.post(`/api/albums/${albumId}/analyze-dhash`, payload);
+  await analyzerClient.post(`/api/albums/${albumId}/analyze-dhash`, payload);
 };
 
 export const fetchDhashAnalysis = async (albumId: string): Promise<DhashAnalysis> => {
-  const { data } = await uploaderClient.get<DhashAnalysisResponse>(
+  const { data } = await analyzerClient.get<DhashAnalysisResponse>(
     `/api/albums/${albumId}/analysis-dhash`
   );
 
@@ -238,11 +243,11 @@ export const startQualityAnalysis = async (albumId: string, options?: { maxImage
     payload.max_images = options.maxImages;
   }
 
-  await uploaderClient.post(`/api/albums/${albumId}/analyze-quality`, payload);
+  await analyzerClient.post(`/api/albums/${albumId}/analyze-quality`, payload);
 };
 
 export const fetchAlbumQuality = async (albumId: string): Promise<AlbumQuality> => {
-  const { data } = await uploaderClient.get<AlbumQualityResponse>(`/api/albums/${albumId}/quality`);
+  const { data } = await analyzerClient.get<AlbumQualityResponse>(`/api/albums/${albumId}/quality`);
 
   return {
     albumId: data.album_id,

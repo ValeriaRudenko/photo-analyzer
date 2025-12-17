@@ -8,11 +8,12 @@ This project bundles two Flask services (`auth` and `uploader`) with a React + T
 docker compose up --build
 ```
 
-This command launches four containers:
+This command launches five containers:
 
 - **mongo** on port `27017`
 - **auth** API on port `5003`
 - **uploader** API on port `5000`
+- **analyzer** API on port `5001`
 - **frontend** on port `5173`
 
 Open `http://localhost:5173` in your browser to use the app. The frontend container talks to the backend services over the Compose network (`auth:5003`, `uploader:5000`) while the app running in your browser calls the APIs via the exposed host ports (`http://localhost:5003`, `http://localhost:5000`). Leave this process running in a terminal window.
