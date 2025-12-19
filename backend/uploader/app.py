@@ -755,8 +755,17 @@ def analyze_album_quality(album_id):
 
     image_paths = [entry["path"] for entry in entries]
 
-    quality_results = analyze_quality(image_paths)
-    eye_results = analyze_eyes(image_paths)
+    try:
+        quality_results = analyze_quality(image_paths)
+    except Exception:
+        logging.exception("Failed to run quality metrics", extra={"album": album_id, "user": username})
+        quality_results = {}
+
+    try:
+        eye_results = analyze_eyes(image_paths)
+    except Exception:
+        logging.exception("Failed to run eye analysis", extra={"album": album_id, "user": username})
+        eye_results = {}
 
     if not quality_results and not eye_results:
         return jsonify({"error": "Failed to analyze image quality."}), 500

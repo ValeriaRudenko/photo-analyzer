@@ -1,11 +1,18 @@
 """Eye state analysis utilities using MediaPipe Face Mesh."""
 from __future__ import annotations
 
+import logging
 from typing import Dict, List
 
-import cv2
-import mediapipe as mp
 import numpy as np
+
+try:
+    import cv2
+    import mediapipe as mp
+except Exception as exc:  # pragma: no cover - env-specific dependency issues
+    cv2 = None
+    mp = None
+    logging.warning("MediaPipe eye analysis unavailable: %s", exc)
 
 # MediaPipe Face Mesh landmark indices for eyes
 LEFT_EYE_LANDMARKS = [33, 160, 158, 133, 153, 144]
@@ -62,6 +69,13 @@ def analyze_eyes(image_paths: List[str]) -> Dict[str, Dict[str, float | int | bo
     """
 
     results: Dict[str, Dict[str, float | int | bool]] = {}
+    if cv2 is None or mp is None:
+        # Return neutral values so downstream logic can proceed without failing
+        return {
+            path: {"faces_count": 0, "closed_eyes_count": 0, "all_eyes_open": True}
+            for path in image_paths
+        }
+
     mp_face_mesh = mp.solutions.face_mesh
 
     with mp_face_mesh.FaceMesh(

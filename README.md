@@ -8,15 +8,16 @@ This project bundles two Flask services (`auth` and `uploader`) with a React + T
 docker compose up --build
 ```
 
-This command launches five containers:
+This command launches six containers:
 
 - **mongo** on port `27017`
 - **auth** API on port `5003`
 - **uploader** API on port `5000`
 - **analyzer** API on port `5001`
 - **frontend** on port `5173`
+- **nginx** reverse proxy on port `8080`
 
-Open `http://localhost:5173` in your browser to use the app. The frontend container talks to the backend services over the Compose network (`auth:5003`, `uploader:5000`) while the app running in your browser calls the APIs via the exposed host ports (`http://localhost:5003`, `http://localhost:5000`). Leave this process running in a terminal window.
+Open `http://localhost:8080` in your browser to use the app via the Nginx reverse proxy. The proxy serves the frontend and forwards API calls to `auth`, `uploader`, and `analyzer`. You can still reach the Vite dev server directly at `http://localhost:5173` if needed. Leave this process running in a terminal window.
 
 > 💡 If you need to shut them down, press `Ctrl+C` in the terminal that is running Compose, then run `docker compose down` to remove the containers.
 
@@ -31,7 +32,7 @@ npm install
 
 ## 3. Configure frontend environment (optional)
 
-By default the frontend points to `http://localhost:5003` for the auth API and `http://localhost:5000` for the uploader API. If you run the backends on different ports, create a `.env` file in `frontend/` and override the URLs:
+By default the frontend points to the reverse proxy (`http://localhost:8080/auth` and `/uploader`). If you run the backends without Nginx, create a `.env` file in `frontend/` and override the URLs to the direct ports:
 
 ```bash
 VITE_AUTH_API_URL=http://localhost:5003
