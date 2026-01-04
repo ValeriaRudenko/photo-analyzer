@@ -27,13 +27,13 @@ services:
       mongo:
         condition: service_healthy
     volumes:
-      # Монтуємо public, щоб зображення зберігалися і на хості
+      # Mount public so images are stored on the host as well
       - ./backend/uploader:/app
 
-      # (опціонально) якщо хочеш зберігати requirements.txt, app.py, file_routes.py прямо в контейнері
+      # (optional) if you want to keep requirements.txt, app.py, file_routes.py directly in the container
       # - ./backend/uploader:/app
     environment:
-      # на всяк випадок явно передаємо шлях
+      # explicitly pass the path just in case
       UPLOAD_ROOT: /app/public/media
       MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
 

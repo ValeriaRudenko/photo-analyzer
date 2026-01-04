@@ -49,7 +49,7 @@ export interface PaginatedPhotos {
 }
 
 /**
- * Серія схожих фото (dHash)
+ * A series of similar photos (dHash)
  */
 export interface DhashSeries {
   seriesId: string;
@@ -57,7 +57,7 @@ export interface DhashSeries {
 }
 
 /**
- * Результат аналізу альбому на основі dHash
+ * Result of album analysis based on dHash
  */
 export interface DhashAnalysis {
   albumId: string;

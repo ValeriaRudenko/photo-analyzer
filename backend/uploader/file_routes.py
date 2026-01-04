@@ -7,14 +7,14 @@ from PIL import Image
 
 file_bp = Blueprint("file_bp", __name__)
 
-# === Конфіг ===
+# === Config ===
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
 PREVIEW_SIZE = (200, 200)
 MAX_BATCH_FILES = 2000
 
 
-# === Хелпери ===
+# === Helpers ===
 def allowed_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
@@ -39,7 +39,7 @@ def calculate_file_hash(filepath: str) -> str:
     return hash_md5.hexdigest()
 
 
-# === Завантаження одного або кількох файлів ===
+# === Upload one or more files ===
 @file_bp.route("/upload", methods=["POST"])
 def upload_file():
     username = request.form.get("username", "default_user")
@@ -47,7 +47,7 @@ def upload_file():
     base_root = current_app.config["UPLOAD_ROOT"]
     pictures_dir, previews_dir = ensure_dirs(base_root, username, folder)
 
-    # Підтримка і "photo", і "files"
+    # Support both "photo" and "files"
     files = []
     if "photo" in request.files:
         files = [request.files["photo"]]
@@ -106,7 +106,7 @@ def upload_file():
     return jsonify({"uploaded": saved_files}), 200
 
 
-# === Завантаження пачки ===
+# === Batch upload ===
 @file_bp.route("/upload_batch", methods=["POST"])
 def upload_batch():
     username = request.form.get("username", "default_user")
@@ -175,7 +175,7 @@ def upload_batch():
     return jsonify({"results": results}), 200
 
 
-# === Скачування оригіналу ===
+# === Download original ===
 @file_bp.route("/download/<username>/<folder>/<orig_filename>", methods=["GET"])
 def download_file(username, folder, orig_filename):
     from app import db
@@ -195,7 +195,7 @@ def download_file(username, folder, orig_filename):
     return send_file(file_path, as_attachment=True)
 
 
-# === Скачування прев’юшки ===
+# === Download preview ===
 @file_bp.route("/download_preview/<username>/<folder>/<orig_filename>", methods=["GET"])
 def download_preview(username, folder, orig_filename):
     from app import db

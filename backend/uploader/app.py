@@ -32,7 +32,7 @@ app = Flask(__name__)
 cors_origins = os.environ.get("CORS_ORIGINS", "*")
 CORS(app, resources={r"/*": {"origins": cors_origins.split(",")}}, supports_credentials=True)
 app.config["UPLOAD_ROOT"] = os.path.join(os.path.dirname(__file__), "public/media")
-app.config["JWT_SECRET_KEY"] = "super-secret-key"  # має збігатися з auth/app.py
+app.config["JWT_SECRET_KEY"] = "super-secret-key"  # must match auth/app.py
 
 jwt = JWTManager(app)
 @jwt.unauthorized_loader
@@ -66,13 +66,13 @@ def _get_max_file_size_bytes():
 
 app.config["MAX_CONTENT_LENGTH"] = _get_max_file_size_bytes()
 
-# === Конфіг ===
+# === Config ===
 ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic"}
 PREVIEW_SIZE = (200, 200)
 
 # dHash config
-DEFAULT_DHASH_MAX_DISTANCE = 10   # чим більше — тим менш строго
+DEFAULT_DHASH_MAX_DISTANCE = 10   # the larger, the less strict
 DEFAULT_DHASH_MAX_IMAGES = 5000
 DEFAULT_QUALITY_MAX_IMAGES = DEFAULT_DHASH_MAX_IMAGES
 
@@ -89,7 +89,7 @@ if not USE_IN_MEMORY_DB:
             import time
             time.sleep(2)
 
-# === Хелпер для хешу ===
+# === Hash helper ===
 def calculate_file_hash(filepath):
     hash_md5 = hashlib.md5()
     with open(filepath, "rb") as f:
@@ -97,7 +97,7 @@ def calculate_file_hash(filepath):
             hash_md5.update(chunk)
     return hash_md5.hexdigest()
 
-# === Валідація ===
+# === Validation ===
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
@@ -205,7 +205,7 @@ def _move_photo_files(base_root, username, source_folder, target_folder, photo_d
         shutil.move(source_preview, target_preview)
 
 
-# === Роути ===
+# === Routes ===
 @app.route("/check", methods=["GET"])
 def check():
     return jsonify({"status": "ok", "databases": client.list_database_names()}), 200
@@ -229,7 +229,7 @@ def upload_photo():
     if not allowed_mime(file):
         return jsonify({"error": f"Invalid MIME type: {file.mimetype}"}), 400
 
-    # Конвертація через Pillow для перевірки реального зображення
+    # Convert via Pillow to verify a real image
     try:
         img = Image.open(file.stream)
         img.verify()
@@ -247,17 +247,17 @@ def upload_photo():
     saved_filename = f"{name_wo_ext}.jpg"
     saved_path = os.path.join(pictures_dir, saved_filename)
 
-    # Збереження основного файлу
+    # Save the main file
     img.save(saved_path, "JPEG", quality=90)
 
-    # Прев’юшка
+    # Preview
     preview = img.copy()
     preview.thumbnail(PREVIEW_SIZE)
     preview_filename = f"{name_wo_ext}_preview.jpg"
     preview_path = os.path.join(previews_dir, preview_filename)
     preview.save(preview_path, "JPEG", quality=85)
 
-    # Хеш та дублікати
+    # Hash and duplicates
     file_hash = calculate_file_hash(saved_path)
     existing = db.photos.find_one({"hash": file_hash})
     if existing:
@@ -265,7 +265,7 @@ def upload_photo():
         os.remove(preview_path)
         return jsonify({"status": "duplicate", "existing_file": existing["saved_filename"]}), 200
 
-    # Збереження в БД
+    # Save to DB
     doc = {
         "username": username,
         "folder": folder,
@@ -277,7 +277,7 @@ def upload_photo():
     }
     db.photos.insert_one(doc)
 
-    # ✅ Логування дії користувача
+    # ✅ Log the user action
     db.logs.insert_one({
         "action": "upload",
         "email": username,
@@ -374,7 +374,7 @@ def list_photos():
         "page": page,
         "limit": limit,
         "total": total,
-        "pages": (total + limit - 1) // limit,  # округлення вгору
+        "pages": (total + limit - 1) // limit,  # round up
         "data": photos
     }), 200
 @app.route("/folders", methods=["GET"])
@@ -670,19 +670,19 @@ def analyze_album(album_id):
     username = get_jwt_identity()
     payload = request.get_json(silent=True) or {}
 
-    # max_distance для dHash
+    # max_distance for dHash
     try:
         max_distance = int(payload.get("max_distance", DEFAULT_DHASH_MAX_DISTANCE))
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid max_distance value."}), 400
 
-    # max_images для обмеження кількості фото
+    # max_images to limit number of photos
     try:
         max_images = int(payload.get("max_images", DEFAULT_DHASH_MAX_IMAGES))
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid max_images value."}), 400
 
-    max_distance = max(0, min(max_distance, 64))  # 64 біти dHash
+    max_distance = max(0, min(max_distance, 64))  # 64 dHash bits
     max_images = max(1, min(max_images, 200))
 
     entries = _load_album_entries(username, album_id, max_images)

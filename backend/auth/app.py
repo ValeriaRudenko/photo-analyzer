@@ -14,7 +14,7 @@ else:
 app = Flask(__name__)
 cors_origins = os.environ.get("CORS_ORIGINS", "*")
 CORS(app, resources={r"/*": {"origins": cors_origins.split(",")}}, supports_credentials=True)
-app.config["JWT_SECRET_KEY"] = "super-secret-key"  # ⚠️ замінити перед продом
+app.config["JWT_SECRET_KEY"] = "super-secret-key"  # ⚠️ replace before production
 
 mongo_uri = os.environ.get("MONGO_URI")
 client = MongoClient(mongo_uri) if mongo_uri else MongoClient()
@@ -31,11 +31,11 @@ def register():
     if not email or not password:
         return jsonify({"error": "Email and password required"}), 400
 
-    # Перевірка формату email
+    # Check email format
     if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
         return jsonify({"error": "Invalid email format"}), 400
 
-    # Перевірка складності пароля
+    # Check password strength
     if len(password) < 8 or not re.search(r"[A-Z]", password) or not re.search(r"\d", password):
         return jsonify({
             "error": "Password must be at least 8 characters and include a number and uppercase letter"
@@ -52,7 +52,7 @@ def register():
         "created_at": datetime.datetime.utcnow()
     })
 
-    # логування дії
+    # action logging
     db.logs.insert_one({
         "action": "register",
         "email": email,
@@ -101,7 +101,7 @@ def check_token():
 @app.route("/logout", methods=["POST"])
 @jwt_required()
 def logout():
-    """Умовний вихід користувача (JWT просто забувається на фронтенді)"""
+    """Pseudo-logout (JWT is simply forgotten on the frontend)."""
     current_user = get_jwt_identity()
 
     db.logs.insert_one({
@@ -114,7 +114,7 @@ def logout():
     return jsonify({"status": "logged_out", "user": current_user}), 200
 
 
-# Обробка JWT-помилок (щоб не було некрасивих HTML відповідей)
+# Handle JWT errors (to avoid ugly HTML responses)
 @jwt.unauthorized_loader
 def unauthorized_callback(callback):
     return jsonify({"error": "Missing or invalid token"}), 401

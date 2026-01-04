@@ -13,8 +13,8 @@ from PIL import Image
 def _load_gray_for_dhash(path: str, size: Tuple[int, int]) -> np.ndarray | None:
     """
     Load image, convert to GRAYSCALE and resize for dHash.
-    Converting to 'L' робить колір неважливим, тому кольорове і ч/б фото
-    з однаковим вмістом дадуть майже однаковий хеш.
+    Converting to 'L' makes color irrelevant, so color and B/W photos
+    with the same content yield almost the same hash.
     """
     try:
         with Image.open(path) as img:
@@ -27,14 +27,14 @@ def _load_gray_for_dhash(path: str, size: Tuple[int, int]) -> np.ndarray | None:
 
 def _compute_dhash(gray: np.ndarray) -> int:
     """
-    Обчислення dHash з уже підготовленого grayscale-изображення.
-    Очікуємо масив розміру (height, width).
+    Compute dHash from a preprocessed grayscale image.
+    Expects an array of shape (height, width).
     """
     h, w = gray.shape
-    # горизонтальні різниці (класичний dHash)
+    # horizontal differences (classic dHash)
     diff = gray[:, 1:] > gray[:, :-1] 
 
-    # перетворюємо булеві значення в біти int
+    # convert boolean values to int bits
     bits = diff.flatten()
     hash_value = 0
     for bit in bits:
@@ -43,7 +43,7 @@ def _compute_dhash(gray: np.ndarray) -> int:
 
 
 def _hamming_distance(h1: int, h2: int) -> int:
-    """Кількість відмінних бітів між двома dHash."""
+    """Number of differing bits between two dHashes."""
     return (h1 ^ h2).bit_count()
 
 
@@ -96,10 +96,10 @@ def run_dhash_analysis(
     dhash_size: Tuple[int, int] = (9, 8), 
 ) -> Dict[str, Any]:
     """
-    Аналіз схожості фото за dHash (по grayscale).
+    Analyze photo similarity using dHash (on grayscale).
 
-    max_distance — максимально допустима Hamming-відстань;
-    чим більше значення, тим "менш строго" вважаємо фото схожими.
+    max_distance is the maximum allowed Hamming distance;
+    the larger the value, the "less strict" the similarity check.
     """
 
     if max_images <= 0:
@@ -112,7 +112,7 @@ def run_dhash_analysis(
     total_images = len(limited_paths)
     max_workers = max(1, num_threads)
 
-    # 1) Завантажуємо grayscale-картинки для dHash
+    # 1) Load grayscale images for dHash
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         gray_images = list(
             executor.map(lambda p: _load_gray_for_dhash(p, dhash_size), limited_paths)
@@ -120,12 +120,12 @@ def run_dhash_analysis(
 
     valid_indices = [idx for idx, img in enumerate(gray_images) if img is not None]
 
-    # 2) Обчислюємо dHash для кожного валідного зображення
+    # 2) Compute dHash for each valid image
     hashes: Dict[int, int] = {}
     for idx in valid_indices:
         hashes[idx] = _compute_dhash(gray_images[idx])  # type: ignore[arg-type]
 
-    # 3) Порівнюємо всі пари
+    # 3) Compare all pairs
     index_pairs = list(itertools.combinations(valid_indices, 2))
     compared_pairs = len(index_pairs)
 

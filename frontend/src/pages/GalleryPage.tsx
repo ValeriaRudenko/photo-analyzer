@@ -634,7 +634,7 @@ const GalleryPage = () => {
     setIsAnalyzing(true);
     setAnalysisError(null);
     try {
-      // Для dHash максимум допустимої відстані між хешами, наприклад 10
+      // For dHash, the maximum allowed distance between hashes, e.g. 10
       await startDhashAnalysis(selectedFolder, { maxDistance: 10, maxImages: 5000 });
       const result = await fetchDhashAnalysis(selectedFolder);
       setHashAnalysis(result);
