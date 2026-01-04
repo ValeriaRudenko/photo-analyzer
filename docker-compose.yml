@@ -19,7 +19,7 @@ services:
 
   uploader:
     build:
-      context: ./backend/uploader
+      context: ./uploader
     container_name: uploader
     ports:
       - "5000:5000"
@@ -28,10 +28,10 @@ services:
         condition: service_healthy
     volumes:
       # Mount public so images are stored on the host as well
-      - ./backend/uploader:/app
+      - ./uploader:/app
 
       # (optional) if you want to keep requirements.txt, app.py, file_routes.py directly in the container
-      # - ./backend/uploader:/app
+      # - ./uploader:/app
     environment:
       # explicitly pass the path just in case
       UPLOAD_ROOT: /app/public/media
@@ -39,7 +39,7 @@ services:
 
   analyzer:
     build:
-      context: ./backend/uploader
+      context: ./uploader
     container_name: analyzer
     ports:
       - "5001:5000"
@@ -47,13 +47,13 @@ services:
       mongo:
         condition: service_healthy
     volumes:
-      - ./backend/uploader:/app
+      - ./uploader:/app
     environment:
       UPLOAD_ROOT: /app/public/media
       MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
       PORT: 5000
   auth:
-    build: ./backend/auth
+    build: ./auth
     ports:
       - "5003:5000"
     environment:
