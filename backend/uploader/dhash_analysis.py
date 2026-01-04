@@ -18,7 +18,7 @@ def _load_gray_for_dhash(path: str, size: Tuple[int, int]) -> np.ndarray | None:
     """
     try:
         with Image.open(path) as img:
-            gray = img.convert("L")          # 🔥 ключовий рядок: тільки grayscale
+            gray = img.convert("L")          # only grayscale
             gray = gray.resize(size, Image.LANCZOS)
             return np.asarray(gray, dtype=np.uint8)
     except Exception:
@@ -32,7 +32,7 @@ def _compute_dhash(gray: np.ndarray) -> int:
     """
     h, w = gray.shape
     # горизонтальні різниці (класичний dHash)
-    diff = gray[:, 1:] > gray[:, :-1]  # (h, w-1) булевий
+    diff = gray[:, 1:] > gray[:, :-1] 
 
     # перетворюємо булеві значення в біти int
     bits = diff.flatten()
@@ -93,7 +93,7 @@ def run_dhash_analysis(
     max_distance: int = 10,
     max_images: int = 5000,
     num_threads: int = 8,
-    dhash_size: Tuple[int, int] = (9, 8),  # width, height; (9,8) → 64-бітний dHash
+    dhash_size: Tuple[int, int] = (9, 8), 
 ) -> Dict[str, Any]:
     """
     Аналіз схожості фото за dHash (по grayscale).

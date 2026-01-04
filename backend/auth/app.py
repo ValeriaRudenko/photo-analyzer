@@ -31,11 +31,11 @@ def register():
     if not email or not password:
         return jsonify({"error": "Email and password required"}), 400
 
-    # 🔹 Перевірка формату email
+    # Перевірка формату email
     if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
         return jsonify({"error": "Invalid email format"}), 400
 
-    # 🔹 Перевірка складності пароля
+    # Перевірка складності пароля
     if len(password) < 8 or not re.search(r"[A-Z]", password) or not re.search(r"\d", password):
         return jsonify({
             "error": "Password must be at least 8 characters and include a number and uppercase letter"
@@ -114,7 +114,7 @@ def logout():
     return jsonify({"status": "logged_out", "user": current_user}), 200
 
 
-# 🔐 Обробка JWT-помилок (щоб не було некрасивих HTML відповідей)
+# Обробка JWT-помилок (щоб не було некрасивих HTML відповідей)
 @jwt.unauthorized_loader
 def unauthorized_callback(callback):
     return jsonify({"error": "Missing or invalid token"}), 401
