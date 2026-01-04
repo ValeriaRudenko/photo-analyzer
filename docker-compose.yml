@@ -11,11 +11,11 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: admin123
     volumes:
       - ./db/mongo-data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "-u", "admin", "-p", "admin123", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping')"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+    # healthcheck:
+    #   test: ["CMD", "mongosh", "-u", "admin", "-p", "admin123", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping')"]
+    #   interval: 5s
+    #   timeout: 5s
+    #   retries: 5
 
   uploader:
     build:
