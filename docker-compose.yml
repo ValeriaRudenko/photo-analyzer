@@ -11,11 +11,11 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: admin123
     volumes:
       - ./db/mongo-data:/data/db
-    # healthcheck:
-    #   test: ["CMD", "mongosh", "-u", "admin", "-p", "admin123", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping')"]
-    #   interval: 5s
-    #   timeout: 5s
-    #   retries: 5
+    healthcheck:
+      test: ["CMD", "mongo", "--quiet", "-u", "admin", "-p", "admin123", "--authenticationDatabase", "admin", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   uploader:
     build:
@@ -36,6 +36,7 @@ services:
       # explicitly pass the path just in case
       UPLOAD_ROOT: /app/public/media
       MONGO_URI: mongodb://admin:admin123@mongo:27017/photo_analyzer?authSource=admin
+      MAX_FILE_SIZE_MB: 1000
 
   analyzer:
     build:
@@ -67,9 +68,9 @@ services:
       - "5173:5173"
     environment:
       # Point the in-browser API calls to the host-exposed ports
-      VITE_AUTH_API_URL: http://localhost:8080/auth
-      VITE_UPLOADER_API_URL: http://localhost:8080/uploader
-      VITE_ANALYZER_API_URL: http://localhost:8080/analyzer
+      VITE_AUTH_API_URL: /auth
+      VITE_UPLOADER_API_URL: /uploader
+      VITE_ANALYZER_API_URL: /analyzer
     depends_on:
       - auth
       - uploader
@@ -83,6 +84,6 @@ services:
       - uploader
       - analyzer
     ports:
-      - "8080:80"
+      - "80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
