@@ -8,7 +8,7 @@ import { useToast } from '../context/ToastContext';
 interface UploadModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onUploaded: () => void;
+  onUploaded: (folder?: string) => void;
   availableFolders: string[];
   defaultFolder?: string;
 }
@@ -82,7 +82,7 @@ const UploadModal = ({ isOpen, onClose, onUploaded, availableFolders, defaultFol
         });
       }
       showToast('Upload complete! ✨', 'success');
-      onUploaded();
+      onUploaded(folder || "default");
       resetState();
       onClose();
     } catch (error) {

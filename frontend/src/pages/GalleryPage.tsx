@@ -420,6 +420,18 @@ const GalleryPage = () => {
     selectedFolder
   ]);
 
+  const handleUploadComplete = useCallback(
+    (uploadedFolder?: string) => {
+      if (uploadedFolder) {
+        handleFolderChange(uploadedFolder);
+        void loadFolders();
+        return;
+      }
+      handleRefresh();
+    },
+    [handleFolderChange, handleRefresh, loadFolders]
+  );
+
   const handleDeletePhoto = useCallback(
     async (photo: Photo) => {
       const confirmed = window.confirm(`Delete ${photo.filename}? This cannot be undone.`);
@@ -1332,7 +1344,7 @@ const GalleryPage = () => {
       <UploadModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onUploaded={handleRefresh}
+        onUploaded={handleUploadComplete}
         availableFolders={folderNames}
         defaultFolder={selectedFolder}
       />
