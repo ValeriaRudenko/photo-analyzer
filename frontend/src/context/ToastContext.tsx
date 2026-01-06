@@ -24,15 +24,22 @@ const statusStyles: Record<ToastStatus, string> = {
 export const ToastProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  const createToastId = useCallback(() => {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return globalThis.crypto.randomUUID();
+    }
+    return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }, []);
+
   const removeToast = useCallback((id: string) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
   const showToast = useCallback((message: string, status: ToastStatus = 'info') => {
-    const id = crypto.randomUUID();
+    const id = createToastId();
     setToasts((current) => [...current, { id, message, status }]);
     setTimeout(() => removeToast(id), 4000);
-  }, [removeToast]);
+  }, [createToastId, removeToast]);
 
   const value = useMemo(() => ({ showToast }), [showToast]);
 
