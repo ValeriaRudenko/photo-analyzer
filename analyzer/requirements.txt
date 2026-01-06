@@ -1,0 +1,12 @@
+Flask==2.3.3
+pymongo==4.5.0
+dnspython
+Pillow
+numpy
+scikit-image
+flask_jwt_extended
+mongomock
+flask-cors
+mediapipe
+opencv-python
+python-dotenv

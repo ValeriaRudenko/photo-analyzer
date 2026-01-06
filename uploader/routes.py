@@ -36,11 +36,9 @@ def init_routes(app, mongo_db):
 
 
 # === Hash helper ===
-def calculate_file_hash(filepath):
+def calculate_bytes_hash(payload: bytes) -> str:
     hash_md5 = hashlib.md5()
-    with open(filepath, "rb") as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            hash_md5.update(chunk)
+    hash_md5.update(payload)
     return hash_md5.hexdigest()
 
 
@@ -197,8 +195,21 @@ def upload_photo():
     saved_filename = f"{name_wo_ext}.jpg"
     saved_path = os.path.join(pictures_dir, saved_filename)
 
+    image_buffer = BytesIO()
+    img.save(image_buffer, "JPEG", quality=90)
+    image_bytes = image_buffer.getvalue()
+
+    # Hash and duplicates
+    file_hash = calculate_bytes_hash(image_bytes)
+    existing = db.photos.find_one({"hash": file_hash})
+    if existing:
+        if existing.get("orig_filename") == filename_raw:
+            return jsonify({"status": "duplicate", "existing_file": existing["saved_filename"]}), 200
+        return jsonify({"status": "duplicate", "existing_file": existing["saved_filename"]}), 200
+
     # Save the main file
-    img.save(saved_path, "JPEG", quality=90)
+    with open(saved_path, "wb") as saved_file:
+        saved_file.write(image_bytes)
 
     # Preview
     preview = img.copy()
@@ -206,14 +217,6 @@ def upload_photo():
     preview_filename = f"{name_wo_ext}_preview.jpg"
     preview_path = os.path.join(previews_dir, preview_filename)
     preview.save(preview_path, "JPEG", quality=85)
-
-    # Hash and duplicates
-    file_hash = calculate_file_hash(saved_path)
-    existing = db.photos.find_one({"hash": file_hash})
-    if existing:
-        os.remove(saved_path)
-        os.remove(preview_path)
-        return jsonify({"status": "duplicate", "existing_file": existing["saved_filename"]}), 200
 
     # Save to DB
     doc = {
@@ -274,21 +277,24 @@ def upload_batch():
         saved_filename = f"{name_wo_ext}.jpg"
         saved_path = os.path.join(pictures_dir, saved_filename)
 
-        img.save(saved_path, "JPEG", quality=90)
+        image_buffer = BytesIO()
+        img.save(image_buffer, "JPEG", quality=90)
+        image_bytes = image_buffer.getvalue()
+
+        file_hash = calculate_bytes_hash(image_bytes)
+        existing = db.photos.find_one({"hash": file_hash})
+        if existing:
+            results.append({"file": filename_raw, "status": "duplicate"})
+            continue
+
+        with open(saved_path, "wb") as saved_file:
+            saved_file.write(image_bytes)
 
         preview_filename = f"{name_wo_ext}_preview.jpg"
         preview_path = os.path.join(previews_dir, preview_filename)
         preview = img.copy()
         preview.thumbnail(PREVIEW_SIZE)
         preview.save(preview_path, "JPEG", quality=85)
-
-        file_hash = calculate_file_hash(saved_path)
-        existing = db.photos.find_one({"hash": file_hash})
-        if existing:
-            os.remove(saved_path)
-            os.remove(preview_path)
-            results.append({"file": filename_raw, "status": "duplicate"})
-            continue
 
         doc = {
             "username": username,

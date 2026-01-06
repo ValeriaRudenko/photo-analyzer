@@ -21,8 +21,10 @@ else:
 app = Flask(__name__)
 cors_origins = os.environ.get("CORS_ORIGINS", "*")
 CORS(app, resources={r"/*": {"origins": cors_origins.split(",")}}, supports_credentials=True)
-app.config["UPLOAD_ROOT"] = os.path.join(os.path.dirname(__file__), "public/media")
-app.config["JWT_SECRET_KEY"] = "super-secret-key"  # must match auth/app.py
+app.config["UPLOAD_ROOT"] = os.environ.get(
+    "UPLOAD_ROOT",
+    os.path.join(os.path.dirname(__file__), "public", "media")
+)app.config["JWT_SECRET_KEY"] = "super-secret-key"  # must match auth/app.py
 
 jwt = JWTManager(app)
 @jwt.unauthorized_loader
