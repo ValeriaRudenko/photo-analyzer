@@ -1,4 +1,31 @@
-# Photo Analyzer Frontend + Backend Setup
+# Photo Analyzer
+
+A microservices-based web application for uploading photo series, detecting near-duplicates, evaluating image quality, and selecting the best shots.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    User --> Nginx["Nginx (:8080)"]
+    Nginx --> Frontend["React + TypeScript (:5173)"]
+    Nginx --> Auth["Auth Service - Flask (:5003)"]
+    Nginx --> Uploader["Uploader Service - Flask (:5000)"]
+    Nginx --> Analyzer["Analyzer Service - Flask (:5001)"]
+    Auth --> Mongo["MongoDB (:27017)"]
+    Uploader --> Mongo
+```
+
+## Photo Analysis Pipeline (`analyzer/`)
+- **Near-Duplicate Grouping (`dhash_analysis.py`):** Perceptual difference hashing (dHash) on grayscale-normalized images with multi-threaded processing (`ThreadPoolExecutor`) to group similar shots.
+- **Eye-State Detection (`eye_analysis.py`):** Detects closed eyes using **MediaPipe Face Mesh** facial landmarks and **Eye Aspect Ratio (EAR)**.
+- **Image Quality Metrics (`quality_analysis.py`):** Evaluates sharpness/blur via Variance of Laplacian and exposure balance.
+
+## Tech Stack
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS, Playwright (E2E tests in `frontend/tests/e2e/`)
+- **Backend:** Python, Flask, JWT Authentication, OpenCV, MediaPipe, Pillow, NumPy
+- **Infrastructure:** Docker Compose, Nginx, MongoDB
+
+---
 
 This project bundles two Flask services (`auth` and `uploader`) with a React + TypeScript frontend. The quickest way to spin everything up locally is:
 
